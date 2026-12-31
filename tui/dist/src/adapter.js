@@ -384,6 +384,9 @@ function referencesOtherMessage(nodeID, currentID, messages) {
     }
     return false;
 }
+function isMarkdownTextLeaf(node) {
+    return typeof node.id === "string" && node.id.startsWith("markdown-");
+}
 function lastMessageTextLeaf(start) {
     const seen = new Set();
     const stack = [start];
