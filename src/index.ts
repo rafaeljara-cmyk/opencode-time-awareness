@@ -415,6 +415,32 @@ export default Plugin.define({
     }
     runtime.send = processActiveSession
 
+    const latestHistoryPromptAt = async (sessionID: string): Promise<number> => {
+      try {
+        const messages = await ctx.session.context({ sessionID })
+        if (!Array.isArray(messages)) return 0
+        let latest = 0
+        for (const message of messages) {
+          if (message?.role !== "user") continue
+          if (message?.metadata?.source === "time-awareness") continue
+          const candidates = [
+            message?.metadata?.timeAwarenessSentAt,
+            message?.metadata?.sentAt,
+            message?.time?.created,
+            message?.createdAt,
+            message?.created,
+          ]
+          for (const candidate of candidates) {
+            const value = Number(candidate)
+            if (Number.isFinite(value) && value > latest) latest = value
+          }
+        }
+        return latest
+      } catch {
+        return 0
+      }
+    }
+
     const registration = await ctx.session.hook("prompt", async (event) => {
       try {
         const session = await ctx.session.get({ sessionID: event.sessionID })
@@ -462,8 +488,12 @@ export default Plugin.define({
                 previousPromptAt = Math.max(previousPromptAt, Number(stored.at))
               }
             } catch {
-              // Fall back to the in-memory prompt timestamp.
+              // Fall back to the in-memory prompt timestamp and session history.
             }
+            previousPromptAt = Math.max(
+              previousPromptAt,
+              await latestHistoryPromptAt(event.sessionID),
+            )
           }
           for (const def of promptEventDefs) {
             if (def.type === "localTime") {
