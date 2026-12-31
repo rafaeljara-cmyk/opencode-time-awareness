@@ -9,7 +9,8 @@ Changes in this fork:
 
 - User message timestamps are rendered right-aligned below the message as a
   simple `HH:MM` clock.
-- Assistant footer timestamps use a full weekday and date with the local
-  `HH:MM` completion time, and the default settings omit seconds and the
-  session panel.
+- Assistant text messages get a right-aligned `HH:MM` stamp below the text,
+  matching user-message stamps. The assistant footer shows a date-only stamp
+  with weekday, short month, and day, and the default settings omit seconds and
+  the session panel.
 - The fork is packaged alongside the server-side time-awareness plugin.
