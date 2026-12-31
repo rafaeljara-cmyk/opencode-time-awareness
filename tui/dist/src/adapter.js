@@ -524,12 +524,15 @@ function pendingInlineStamp(root, sessionID, store, messages, parentMap) {
             }
             continue;
         }
-        if (marker !== null) {
+        const targets = messageTextLeaves(root, message.id, row);
+        if (targets.length > 0) {
+            if (targets.some((target) => hasInlineStampChild(target.row) === null)) {
+                return true;
+            }
             continue;
         }
-        const targets = messageTextLeaves(root, message.id, row);
-        if (targets.some((target) => (typeof target.leaf.plainText === "string" ? target.leaf.plainText.trim() : ""))) {
-            return true;
+        if (marker !== null) {
+            continue;
         }
     }
     return false;
@@ -678,10 +681,20 @@ export function createAdapter(deps) {
         if (!renderer || messageRow === null) {
             return true;
         }
-        const existingMarker = hasInlineStampChild(messageRow);
         const targets = messageTextLeaves(root, message.id, messageRow);
         if (targets.length === 0) {
             return true;
+        }
+        const parentRow = targets[0].row;
+        let existingMarker = hasInlineStampChild(parentRow);
+        if (parentRow !== messageRow) {
+            const stale = hasInlineStampChild(messageRow);
+            if (stale) {
+                try {
+                    stale.parent?.remove?.(stale);
+                } catch {}
+                inlineStampNodes.delete(message.id);
+            }
         }
         const key = inlineStampKey(sessionID, message.id);
         const original = targets
@@ -705,7 +718,7 @@ export function createAdapter(deps) {
             return true;
         }
         const time = formatClock(ms, "24", false);
-        const measuredWidth = nodeLayoutWidth(messageRow) || nodeLayoutWidth(targets[0].leaf);
+        const measuredWidth = nodeLayoutWidth(parentRow) || nodeLayoutWidth(targets[0].leaf) || nodeLayoutWidth(messageRow);
         const cachedWidth = Number.isFinite(store.userWidth) && store.userWidth > 0 ? store.userWidth : 0;
         const width = measuredWidth || cachedWidth;
         if (width <= 0) {
@@ -736,7 +749,7 @@ export function createAdapter(deps) {
                 stamp.fg = fg;
             }
             stamp.__gridleryInlineStamp = key;
-            messageRow.add(stamp);
+            parentRow.add(stamp);
             inlineStampNodes.set(message.id, stamp);
             inlineSeen.delete(key);
             store.stamped.add(key);
