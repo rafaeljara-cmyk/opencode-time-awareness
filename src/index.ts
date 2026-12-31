@@ -102,6 +102,8 @@ export default Plugin.define({
     if (!contextEnabled && !checkpointsEnabled) return async () => {}
     const checkpointMs =
       positiveNumber(checkpointOptions.intervalMinutes, DEFAULT_CHECKPOINT_MINUTES) * 60 * 1000
+    const checkpointPrompt =
+      typeof checkpointOptions.prompt === "string" ? checkpointOptions.prompt.trim() : ""
     const queueWaitMs =
       Number(serverOptions.queueWaitSeconds ?? DEFAULT_QUEUE_WAIT_SECONDS) > 0
         ? Number(serverOptions.queueWaitSeconds ?? DEFAULT_QUEUE_WAIT_SECONDS) * 1000
@@ -154,9 +156,10 @@ export default Plugin.define({
         // If history cannot be read, continue with the in-memory claim.
       }
       checkpointClaims.add(claimKey)
+      const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
       const text =
-        `<turn-checkpoint>${compactTimestamp(new Date(now))}; ${formatDuration(elapsed)} since last user message. ` +
-        `Give a brief status update: done, running, next. Then continue.</turn-checkpoint>`
+        `<turn-checkpoint>${compactTimestamp(new Date(now))}; ${formatDuration(elapsed)} since last user message.` +
+        `${reinforcement}</turn-checkpoint>`
       try {
         const inbox = await ctx.session.synthetic({
           sessionID,

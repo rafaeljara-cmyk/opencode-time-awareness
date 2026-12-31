@@ -68,6 +68,7 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
 | `server.queueWaitSeconds` | `5` | Minimum queue wait before adding `<got>`. Set `0` to disable queue-wait tags. |
 | `server.checkpoints.enabled` | `true` | Turn hidden elapsed-time checkpoints on or off. |
 | `server.checkpoints.intervalMinutes` | `5` | Minutes between checkpoints. A positive number; checkpoints fire at each interval, for example 10, 20, 30 minutes. |
+| `server.checkpoints.prompt` | `(empty)` | Optional instruction appended to each checkpoint after the timestamp and elapsed time. Leave it empty when your `AGENTS.md` rule already defines what to do. |
 
 Common examples:
 
@@ -103,13 +104,118 @@ To turn all visible timestamps off, set `"enabled": false` or run `/timestamp` i
 
 ## Usage examples
 
-### Default setup: time-aware sessions
+### Put the checkpoint rule in `AGENTS.md`
 
-No options are needed. The model gets hidden send times, queue-wait tags, finish gaps, and checkpoints every five minutes. You see `HH:MM` below each user message and a weekday/date/time stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
+The primary pattern is a rule in the repository or global `AGENTS.md`. The plugin’s job is to deliver the timestamp and elapsed time at each interval; the rule tells the model what to do with it. For example:
+
+```md
+## Time awareness
+
+- When a time checkpoint arrives after 5 or more minutes of active work, give the user a brief inline status update: what is done, what is running, and what comes next.
+- If the user has been waiting, say how much time has passed since their last message.
+```
+
+With this rule in place, the default plugin setup is enough. No checkpoint prompt is needed:
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0"]
+}
+```
+
+### Optional prompt reinforcement
+
+If the `AGENTS.md` rule is not enough, or if you want a specific behavior for one session without editing `AGENTS.md`, set `server.checkpoints.prompt`. It is appended to each hidden checkpoint after the timestamp and elapsed time. Leave it unset to rely only on `AGENTS.md`.
+
+**Inline status update.** Reinforce a short done/running/next update and keep working:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "options": {
+        "server": {
+          "checkpoints": {
+            "intervalMinutes": 5,
+            "prompt": "Give a brief status update: done, running, next. Then continue."
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+**Tell the user how much time has passed.** Useful when the user is waiting on a long build or audit:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "options": {
+        "server": {
+          "checkpoints": {
+            "intervalMinutes": 10,
+            "prompt": "Tell the user how much time has passed since their last message and what you have finished in that time. Keep it to two sentences, then continue."
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+**One-line progress heartbeat.** A compact update with elapsed time and the next milestone:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "options": {
+        "server": {
+          "checkpoints": {
+            "intervalMinutes": 5,
+            "prompt": "Post a one-line progress heartbeat with elapsed time and the next milestone, then continue."
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+**Time-aware pacing only.** The model uses elapsed time to decide whether to keep going or wrap up, and only interrupts when there is something useful to say:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "options": {
+        "server": {
+          "checkpoints": {
+            "intervalMinutes": 15,
+            "prompt": "Use the elapsed time to decide whether to keep going or wrap up. Give a short update only if work is still running and the user would benefit from knowing the time."
+          }
+        }
+      }
+    }
+  ]
+}
+```
+
+The checkpoint itself is hidden. The model decides whether to respond with visible prose based on your `AGENTS.md` rule or your optional prompt.
+
+### Default setup: time-aware sessions
+
+No options are needed. The model gets hidden send times, queue-wait tags, finish gaps, and checkpoints every five minutes containing the local time and elapsed time. You see `HH:MM` below each user message and a weekday/date/time stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
+
+```jsonc
+{
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0"]
 }
 ```
 
@@ -121,7 +227,7 @@ Keep hidden time context for the model, but turn off visible timestamps and chec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "enabled": false,
         "server": { "checkpoints": { "enabled": false } }
@@ -139,7 +245,7 @@ Useful for long builds or audits where five-minute updates are too frequent:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "server": { "checkpoints": { "intervalMinutes": 10 } }
       }
@@ -156,7 +262,7 @@ Show local times in the TUI without adding hidden time tags or checkpoints to mo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "server": { "enabled": false }
       }
@@ -173,7 +279,7 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "enabled": false,
         "server": { "enabled": true }
@@ -191,7 +297,7 @@ By default `<got>` is only added when a message waits at least five seconds befo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "server": { "queueWaitSeconds": 2 }
       }
@@ -208,7 +314,7 @@ Use a 12-hour clock and seconds on the assistant footer:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "showSeconds": true,
         "hourFormat": "12"
@@ -226,7 +332,7 @@ Keep the package installed but disable both parts:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
       "options": {
         "enabled": false,
         "server": { "enabled": false }
@@ -249,7 +355,7 @@ The server part attaches hidden metadata to user messages before each model call
   `<got>23:47:58 +12s</got>`.
   Short waits add no tag.
 - **Finish notice.** After a root-session turn finishes, the plugin queues a hidden `<end>YYYY-MM-DD HH:MM:SS ±HH:MM</end>` notice. It is not a new user turn and is used to calculate the next send gap.
-- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint asks for a brief status update with what is done, what is running, and what comes next. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
+- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint includes the local time and elapsed time. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended as optional reinforcement. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
 - **Scope.** Only root sessions are tracked. Subagent sessions are left alone.
 
 The checkpoint text is a hidden prompt to the assistant, not a visible UI notification. If a model or client ignores hidden synthetic messages, only the visible TUI timestamps remain.
