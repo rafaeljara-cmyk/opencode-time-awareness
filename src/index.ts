@@ -1,4 +1,15 @@
 import { Plugin } from "@opencode/plugin"
+import {
+  dueLocalTimeOccurrence,
+  dueTurnElapsed,
+  formatEventText,
+  localDayKey as eventDayKey,
+  normalizeEvents,
+  shouldFireSessionReturn,
+  type LocalTimeEvent,
+  type TimeEvent,
+  type TurnElapsedEvent,
+} from "./events.ts"
 
 const CHECK_EVERY_MS = 15 * 1000
 const DEFAULT_CHECKPOINT_MINUTES = 5
@@ -16,8 +27,11 @@ interface CheckpointRuntime {
   timer: ReturnType<typeof setInterval> | null
   active: Map<string, CheckpointState>
   lastUserMessageAt: Map<string, number>
+  lastPromptAt: Map<string, number>
   claims: Set<string>
   sending: Set<string>
+  eventClaims: Set<string>
+  eventSending: Set<string>
   contexts: Map<object, any>
   ctx: any | null
   send: ((sessionID: string, activeCtx: any) => Promise<void>) | null
@@ -31,14 +45,20 @@ function checkpointRuntime(): CheckpointRuntime {
       timer: null,
       active: new Map(),
       lastUserMessageAt: new Map(),
+      lastPromptAt: new Map(),
       claims: new Set(),
       sending: new Set(),
+      eventClaims: new Set(),
+      eventSending: new Set(),
       contexts: new Map(),
       ctx: null,
       send: null,
     }
     host[RUNTIME_KEY] = runtime
   }
+  if (!runtime.lastPromptAt) runtime.lastPromptAt = new Map()
+  if (!runtime.eventClaims) runtime.eventClaims = new Set()
+  if (!runtime.eventSending) runtime.eventSending = new Set()
   return runtime
 }
 
@@ -97,7 +117,8 @@ function contextText(message: any): string {
 }
 
 function appendContextText(message: any, suffix: string): void {
-  const append = (value: string) => (value.includes("<t>") || value.includes("<time>") ? value : `${value}${suffix}`)
+  if (!suffix.trim()) return
+  const append = (value: string) => `${value}${suffix}`
   if (typeof message?.text === "string") {
     message.text = append(message.text)
     return
@@ -136,7 +157,23 @@ export default Plugin.define({
         ? (serverOptions.checkpoints as Record<string, any>)
         : {}
     const checkpointsEnabled = checkpointOptions.enabled !== false
-    if (!contextEnabled && !checkpointsEnabled) return async () => {}
+    const eventDefs = normalizeEvents(serverOptions.events)
+    const enabledEvents = eventDefs.filter((entry) => entry.enabled)
+    const activeTimeEvents = enabledEvents.filter(
+      (entry): entry is LocalTimeEvent => entry.type === "localTime" && entry.onActive,
+    )
+    const activeTurnEvents = enabledEvents.filter(
+      (entry): entry is TurnElapsedEvent => entry.type === "turnElapsed",
+    )
+    const promptEventDefs = enabledEvents.filter(
+      (entry) =>
+        entry.type === "sessionReturn" ||
+        (entry.type === "localTime" && entry.onPrompt),
+    )
+    const eventsEnabled = enabledEvents.length > 0
+    const trackActive =
+      checkpointsEnabled || activeTimeEvents.length > 0 || activeTurnEvents.length > 0
+    if (!contextEnabled && !checkpointsEnabled && !eventsEnabled) return async () => {}
     const checkpointMinutes = positiveNumber(
       checkpointOptions.intervalMinutes,
       DEFAULT_CHECKPOINT_MINUTES,
@@ -155,10 +192,13 @@ export default Plugin.define({
     runtime.ctx = ctx
     const active = runtime.active
     const lastUserMessageAt = runtime.lastUserMessageAt
+    const lastPromptAtMemory = runtime.lastPromptAt
     const checkpointClaims = runtime.claims
+    const eventClaims = runtime.eventClaims
+    const eventSending = runtime.eventSending
     const lastStampBySession = new Map<string, { day: string; offset: string }>()
     const ensureTimer = () => {
-      if (!checkpointsEnabled || runtime.timer) return
+      if (!trackActive || runtime.timer) return
       runtime.timer = setInterval(() => {
         const activeCtx = runtime.ctx
         if (!activeCtx || !runtime.send) return
@@ -241,14 +281,147 @@ export default Plugin.define({
         runtime.sending.delete(claimKey)
       }
     }
-    runtime.send = (sessionID, activeCtx) => sendCheckpoint(sessionID, activeCtx)
+    const eventClaimId = (def: TimeEvent, sessionID: string, occurrenceKey: string): string =>
+      `${def.scope === "global" ? "global" : sessionID}:${def.name}:${occurrenceKey}`
+    const eventClaimStorageKey = (
+      def: TimeEvent,
+      sessionID: string,
+      occurrenceKey: string,
+    ): string =>
+      `time-awareness:event:${def.scope === "global" ? "global" : sessionID}:${def.name}:${occurrenceKey}`
+    const eventAlreadyClaimed = async (
+      storageCtx: any,
+      def: TimeEvent,
+      sessionID: string,
+      occurrenceKey: string,
+    ): Promise<boolean> => {
+      const id = eventClaimId(def, sessionID, occurrenceKey)
+      if (eventClaims.has(id) || eventSending.has(id)) return true
+      try {
+        const stored: any = await storageCtx.storage.get(
+          eventClaimStorageKey(def, sessionID, occurrenceKey),
+        )
+        if (stored && Number.isFinite(Number(stored.at))) {
+          eventClaims.add(id)
+          return true
+        }
+      } catch {
+        // If storage is unavailable, keep the in-memory claim.
+      }
+      return false
+    }
+    const markEventClaim = async (
+      storageCtx: any,
+      def: TimeEvent,
+      sessionID: string,
+      occurrenceKey: string,
+    ): Promise<void> => {
+      eventClaims.add(eventClaimId(def, sessionID, occurrenceKey))
+      try {
+        await storageCtx.storage.set(
+          eventClaimStorageKey(def, sessionID, occurrenceKey),
+          { at: Date.now() },
+        )
+      } catch {
+        // The in-memory claim still prevents duplicate events in this process.
+      }
+    }
+
+    const sendActiveTimeEvents = async (
+      sessionID: string,
+      activeCtx: any,
+      state: CheckpointState,
+      now: Date,
+    ): Promise<void> => {
+      for (const def of activeTimeEvents) {
+        const occurrence = dueLocalTimeOccurrence(def, now)
+        if (!occurrence) continue
+        const id = eventClaimId(def, sessionID, occurrence.key)
+        if (eventClaims.has(id) || eventSending.has(id)) continue
+        if (await eventAlreadyClaimed(activeCtx, def, sessionID, occurrence.key)) continue
+        eventSending.add(id)
+        try {
+          const inbox = await activeCtx.session.synthetic({
+            sessionID,
+            text: formatEventText(def),
+            delivery: "steer",
+            resume: true,
+            metadata: {
+              source: "time-awareness",
+              eventName: def.name,
+              eventKey: occurrence.key,
+              eventDay: occurrence.day,
+            },
+          })
+          state.pendingInboxID = inbox.id
+          await markEventClaim(activeCtx, def, sessionID, occurrence.key)
+          break
+        } catch {
+          // Retry on the next timer tick if the synthetic message fails.
+        } finally {
+          eventSending.delete(id)
+        }
+      }
+      for (const def of activeTurnEvents) {
+        const occurrence = dueTurnElapsed(def, now, state.startedAt)
+        if (!occurrence) continue
+        const id = eventClaimId(def, sessionID, occurrence.key)
+        if (eventClaims.has(id) || eventSending.has(id)) continue
+        if (await eventAlreadyClaimed(activeCtx, def, sessionID, occurrence.key)) continue
+        eventSending.add(id)
+        try {
+          const inbox = await activeCtx.session.synthetic({
+            sessionID,
+            text: formatEventText(def),
+            delivery: "steer",
+            resume: true,
+            metadata: {
+              source: "time-awareness",
+              eventName: def.name,
+              eventKey: occurrence.key,
+              elapsedMs: occurrence.elapsedMs,
+            },
+          })
+          state.pendingInboxID = inbox.id
+          await markEventClaim(activeCtx, def, sessionID, occurrence.key)
+          break
+        } catch {
+          // Retry on the next timer tick if the synthetic message fails.
+        } finally {
+          eventSending.delete(id)
+        }
+      }
+    }
+
+    const processActiveSession = async (sessionID: string, activeCtx: any) => {
+      const state = active.get(sessionID)
+      if (!state || state.pendingInboxID) return
+      try {
+        const session = await activeCtx.session.get({ sessionID })
+        if (session?.parentID) {
+          active.delete(sessionID)
+          return
+        }
+      } catch {
+        return
+      }
+      if (active.get(sessionID) !== state) return
+      const now = Date.now()
+      if (checkpointsEnabled) await sendCheckpoint(sessionID, activeCtx)
+      if (active.get(sessionID) !== state || state.pendingInboxID) return
+      if (activeTimeEvents.length > 0 || activeTurnEvents.length > 0) {
+        await sendActiveTimeEvents(sessionID, activeCtx, state, new Date(now))
+      }
+    }
+    runtime.send = processActiveSession
 
     const registration = await ctx.session.hook("prompt", async (event) => {
       try {
         const session = await ctx.session.get({ sessionID: event.sessionID })
         if (session.parentID) return
         const now = Date.now()
-        if (checkpointsEnabled) {
+        const nowDate = new Date(now)
+        if (trackActive) {
           lastUserMessageAt.set(event.sessionID, now)
           active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
           ensureTimer()
@@ -256,74 +429,167 @@ export default Plugin.define({
             if (key.startsWith(`${event.sessionID}:`)) checkpointClaims.delete(key)
           }
         }
-        if (contextEnabled) {
-          ;(event as any).metadata = {
-            ...((event as any).metadata ?? {}),
-            timeAwarenessSentAt: now,
+        let metadata = ((event as any).metadata ?? {}) as Record<string, any>
+        const pendingEvents: Array<{ name: string; prompt: string }> = []
+        for (const entry of Array.isArray(metadata.timeAwarenessEvents)
+          ? metadata.timeAwarenessEvents
+          : []) {
+          if (
+            entry &&
+            typeof entry.name === "string" &&
+            /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(entry.name) &&
+            !pendingEvents.some((item) => item.name === entry.name)
+          ) {
+            pendingEvents.push({
+              name: entry.name,
+              prompt: typeof entry.prompt === "string" ? entry.prompt.trim() : "",
+            })
           }
         }
+        const addPendingEvent = (def: TimeEvent): void => {
+          if (pendingEvents.some((item) => item.name === def.name)) return
+          pendingEvents.push({ name: def.name, prompt: def.prompt })
+        }
+        if (eventsEnabled) {
+          const hasReturnEvents = promptEventDefs.some((entry) => entry.type === "sessionReturn")
+          let previousPromptAt = lastPromptAtMemory.get(event.sessionID) ?? 0
+          if (hasReturnEvents) {
+            try {
+              const stored: any = await ctx.storage.get(
+                `time-awareness:lastPrompt:${event.sessionID}`,
+              )
+              if (stored && Number.isFinite(Number(stored.at))) {
+                previousPromptAt = Math.max(previousPromptAt, Number(stored.at))
+              }
+            } catch {
+              // Fall back to the in-memory prompt timestamp.
+            }
+          }
+          for (const def of promptEventDefs) {
+            if (def.type === "localTime") {
+              const occurrence = dueLocalTimeOccurrence(def, nowDate)
+              if (!occurrence) continue
+              if (await eventAlreadyClaimed(ctx, def, event.sessionID, occurrence.key)) continue
+              await markEventClaim(ctx, def, event.sessionID, occurrence.key)
+              addPendingEvent(def)
+            } else {
+              const dayKey = eventDayKey(nowDate)
+              const occurrenceKey = `day:${dayKey}`
+              if (
+                def.oncePerDay &&
+                (await eventAlreadyClaimed(ctx, def, event.sessionID, occurrenceKey))
+              ) {
+                continue
+              }
+              if (!shouldFireSessionReturn(def, nowDate, previousPromptAt)) continue
+              if (def.oncePerDay) {
+                await markEventClaim(ctx, def, event.sessionID, occurrenceKey)
+              }
+              addPendingEvent(def)
+            }
+          }
+          if (hasReturnEvents) {
+            lastPromptAtMemory.set(event.sessionID, now)
+            try {
+              await ctx.storage.set(`time-awareness:lastPrompt:${event.sessionID}`, {
+                at: now,
+              })
+            } catch {
+              // Keep the in-memory prompt timestamp.
+            }
+          }
+          if (pendingEvents.length > 0) {
+            metadata = { ...metadata, timeAwarenessEvents: pendingEvents }
+          }
+        }
+        if (contextEnabled || pendingEvents.length > 0) {
+          metadata = { ...metadata, timeAwarenessSentAt: now }
+        }
+        ;(event as any).metadata = metadata
       } catch {
         // Never block prompt admission when tracking fails.
       }
     })
 
     const deliveryCache = new Map<string, number>()
-    const contextRegistration = contextEnabled
-      ? await ctx.session.hook("context", async (event) => {
-          try {
-            const messages = event.messages as any[]
-            for (let index = 0; index < messages.length; index += 1) {
-              const message = messages[index]
-              const metadata = message?.metadata
-              if (message?.role !== "user" || typeof metadata?.timeAwarenessSentAt !== "number") {
-                continue
-              }
-              const sentAt = metadata.timeAwarenessSentAt
-              if (!(sentAt > 0)) continue
-              const text = contextText(message)
-              if (text.includes("<t>") || text.includes("<time>")) continue
-              const eventSessionID =
-                typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
-              const sessionID =
-                eventSessionID || String(message?.sessionID ?? message?.session_id ?? "")
-              const now = new Date(sentAt)
-              const previous = lastStampBySession.get(sessionID)
-              const tag = timeTag(now, previous)
-              const messageID = String(message.id ?? `${sentAt}:${index}`)
-              let deliveredAt = deliveryCache.get(messageID)
-              if (!deliveredAt) {
-                try {
-                  const stored: any = await ctx.storage.get(`delivery:${messageID}`)
-                  if (stored && Number.isFinite(Number(stored.deliveredAt))) {
-                    deliveredAt = Number(stored.deliveredAt)
+    const contextRegistration =
+      contextEnabled || eventsEnabled
+        ? await ctx.session.hook("context", async (event) => {
+            try {
+              const messages = event.messages as any[]
+              for (let index = 0; index < messages.length; index += 1) {
+                const message = messages[index]
+                const metadata = message?.metadata
+                if (message?.role !== "user" || typeof metadata?.timeAwarenessSentAt !== "number") {
+                  continue
+                }
+                const sentAt = metadata.timeAwarenessSentAt
+                if (!(sentAt > 0)) continue
+                const text = contextText(message)
+                let suffix = ""
+                if (contextEnabled && !text.includes("<t>") && !text.includes("<time>")) {
+                  const eventSessionID =
+                    typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
+                  const sessionID =
+                    eventSessionID || String(message?.sessionID ?? message?.session_id ?? "")
+                  const now = new Date(sentAt)
+                  const previous = lastStampBySession.get(sessionID)
+                  const tag = timeTag(now, previous)
+                  const messageID = String(message.id ?? `${sentAt}:${index}`)
+                  let deliveredAt = deliveryCache.get(messageID)
+                  if (!deliveredAt) {
+                    try {
+                      const stored: any = await ctx.storage.get(`delivery:${messageID}`)
+                      if (stored && Number.isFinite(Number(stored.deliveredAt))) {
+                        deliveredAt = Number(stored.deliveredAt)
+                      }
+                    } catch {
+                      // fall through to compute a delivery record
+                    }
                   }
-                } catch {
-                  // fall through to compute a delivery record
-                }
-              }
-              if (!deliveredAt) {
-                deliveredAt = Date.now()
-                try {
-                  await ctx.storage.set(`delivery:${messageID}`, { deliveredAt })
-                } catch {
-                  // keep the in-memory record for this run
-                }
-              }
-              deliveryCache.set(messageID, deliveredAt)
+                  if (!deliveredAt) {
+                    deliveredAt = Date.now()
+                    try {
+                      await ctx.storage.set(`delivery:${messageID}`, { deliveredAt })
+                    } catch {
+                      // keep the in-memory record for this run
+                    }
+                  }
+                  deliveryCache.set(messageID, deliveredAt)
 
-              let suffix = ` ${tag}`
-              const elapsedMs = Math.max(0, deliveredAt - sentAt)
-              if (queueWaitMs > 0 && elapsedMs >= queueWaitMs) {
-                suffix += ` <got>+${formatGap(elapsedMs)}</got>`
+                  suffix += ` ${tag}`
+                  const elapsedMs = Math.max(0, deliveredAt - sentAt)
+                  if (queueWaitMs > 0 && elapsedMs >= queueWaitMs) {
+                    suffix += ` <got>+${formatGap(elapsedMs)}</got>`
+                  }
+                  lastStampBySession.set(sessionID, {
+                    day: localDay(now),
+                    offset: localOffset(now),
+                  })
+                }
+                for (const entry of Array.isArray(metadata.timeAwarenessEvents)
+                  ? metadata.timeAwarenessEvents
+                  : []) {
+                  if (
+                    !entry ||
+                    typeof entry.name !== "string" ||
+                    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(entry.name)
+                  ) {
+                    continue
+                  }
+                  const tag = `<event>${entry.name}</event>`
+                  if (text.includes(tag) || suffix.includes(tag)) continue
+                  const prompt =
+                    typeof entry.prompt === "string" ? entry.prompt.trim() : ""
+                  suffix += ` ${tag}${prompt ? ` ${prompt}` : ""}`
+                }
+                if (suffix.trim()) appendContextText(message, suffix)
               }
-              appendContextText(message, suffix)
-              lastStampBySession.set(sessionID, { day: localDay(now), offset: localOffset(now) })
+            } catch {
+              // Never block a model call when delivery timing is unavailable.
             }
-          } catch {
-            // Never block a model call when delivery timing is unavailable.
-          }
-        })
-      : null
+          })
+        : null
 
     const stopSession = (sessionID: string) => {
       active.delete(sessionID)
@@ -355,7 +621,7 @@ export default Plugin.define({
           const sessionID = String(data?.sessionID ?? "")
           if (!sessionID) continue
           if (event.type === "session.inbox.enqueued") {
-            if (!checkpointsEnabled || data?.item?.type !== "user") continue
+            if (!trackActive || data?.item?.type !== "user") continue
             try {
               const session = await ctx.session.get({ sessionID })
               if (session.parentID) continue
@@ -370,7 +636,7 @@ export default Plugin.define({
               if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
             }
           } else if (event.type === "session.inbox.delivered") {
-            if (!checkpointsEnabled) continue
+            if (!trackActive) continue
             const state = active.get(sessionID)
             if (!state) continue
             const inboxID = String(data?.inboxID ?? "")
@@ -379,12 +645,12 @@ export default Plugin.define({
               state.lastNoticeAt = Date.now()
             }
           } else if (event.type === "session.execution.started") {
-            if (checkpointsEnabled && !active.has(sessionID)) {
+            if (trackActive && !active.has(sessionID)) {
               const now = Date.now()
               active.set(sessionID, { startedAt: now, lastNoticeAt: now })
               ensureTimer()
             }
-          } else if (checkpointsEnabled) {
+          } else if (trackActive) {
             stopSession(sessionID)
           }
         }
@@ -406,8 +672,11 @@ export default Plugin.define({
         stopTimer()
         runtime.active.clear()
         runtime.lastUserMessageAt.clear()
+        runtime.lastPromptAt.clear()
         runtime.claims.clear()
         runtime.sending.clear()
+        runtime.eventClaims.clear()
+        runtime.eventSending.clear()
         runtime.send = null
       }
     }

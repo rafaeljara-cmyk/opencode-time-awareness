@@ -2,7 +2,7 @@
 
 An OpenCode V2 plugin that makes time visible in both directions:
 
-- the **server part** gives the model a hidden minimal local clock, compact queue-delay awareness, and compact elapsed-time checkpoints;
+- the **server part** gives the model a hidden minimal local clock, compact queue-delay awareness, compact elapsed-time checkpoints, and configurable event triggers;
 - the **TUI part** shows a visible simplified `HH:MM` stamp on user messages and assistant text messages, plus a date-only stamp on the assistant footer.
 
 It is local-only. It makes no network requests, sends no telemetry, and stores only a small delivery timestamp per user message plus the TUI timestamp settings.
@@ -45,7 +45,8 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
           "checkpoints": {
             "enabled": true,
             "intervalMinutes": 5
-          }
+          },
+          "events": []
         },
         "userMessages": true,
         "assistantMessages": true,
@@ -69,6 +70,7 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
 | `server.checkpoints.enabled` | `true` | Turn hidden elapsed-time checkpoints on or off. |
 | `server.checkpoints.intervalMinutes` | `5` | Minutes between checkpoints. A positive number; checkpoints fire at each interval, for example 10, 20, 30 minutes. |
 | `server.checkpoints.prompt` | `(empty)` | Optional instruction appended after each `<checkpoint>5m</checkpoint>` tag. Leave it empty when your `AGENTS.md` rule already defines what to do. |
+| `server.events` | `[]` | Configurable event definitions. Off by default. Each trigger emits a hidden `<event>name</event>` tag with an optional prompt. See [Configurable events](#configurable-events). |
 
 Common examples:
 
@@ -85,6 +87,97 @@ Common examples:
 // Keep checkpoints but hide the time tags
 { "server": { "context": false } }
 ```
+
+### Configurable events
+
+Events are off by default. Define `server.events` as an array of event objects to let the plugin emit explicit triggers instead of making the model compare clocks on every message.
+
+Common fields:
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `name` | required | Event identifier. Must match `[A-Za-z0-9][A-Za-z0-9._-]*`. The hidden tag is `<event>name</event>`. |
+| `type` | required | `localTime`, `sessionReturn`, or `turnElapsed`. |
+| `enabled` | `true` | Turn this event on or off. |
+| `prompt` | `(empty)` | Optional instruction appended after the event tag. |
+| `oncePerDay` | `true` | Fire at most once per local calendar day. For `localTime` the daily occurrence claim always applies. |
+| `scope` | `session` | Claim scope for once-per-day deduplication. Use `global` to share the daily claim across sessions. |
+
+`localTime` fields:
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `at` | required | Local clock time in 24-hour `HH:MM`. |
+| `windowMinutes` | `1` | How long the scheduled occurrence remains due. Windows may cross midnight. |
+| `onActive` | `true` | Send a hidden synthetic event while a turn is active during the window. |
+| `onPrompt` | `false` | Opt in to attaching the event to a user message that arrives during the window instead of waiting for an active-turn tick. Off by default so a daily time event does not repeat on later messages. |
+
+`sessionReturn` fields:
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `afterMinutes` | `300` | Minimum gap since the previous user message in the same session. Triggers when the gap is greater than this value. |
+| `newSession` | `true` | Trigger on the first user message of a new session. |
+| `from` | `07:00` | Local window start, inclusive. |
+| `to` | `24:00` | Local window end, exclusive. Windows may wrap midnight. |
+
+`turnElapsed` fields:
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `afterMinutes` | `60` | Elapsed minutes since the latest user message before the event becomes due. |
+| `oncePerTurn` | `true` | Fire once per user turn. Set `false` to fire again each time another `afterMinutes` period elapses in the same turn. |
+
+`turnElapsed` sends a hidden synthetic event while the turn is active, like a one-shot checkpoint with a custom threshold or message. It is useful for long-turn checkpoints after 45 or 60 minutes, for example a one-time reminder to summarize progress and suggest a stopping point.
+
+Example: a daily midnight event while a turn is active plus a once-per-day greeting after a new session or a 5-hour absence:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
+      "options": {
+        "server": {
+          "events": [
+            {
+              "name": "midnight",
+              "type": "localTime",
+              "at": "00:00",
+              "oncePerDay": true,
+              "prompt": "It is after local midnight. Do not start new work. Give a concise handoff and ask the owner to sleep unless they explicitly said to continue."
+            },
+            {
+              "name": "greeting",
+              "type": "sessionReturn",
+              "afterMinutes": 300,
+              "newSession": true,
+              "from": "07:00",
+              "to": "24:00",
+              "oncePerDay": true,
+              "prompt": "This is a new session or a return after more than five hours. Use the return ritual from AGENTS.md."
+            },
+            {
+              "name": "long-turn",
+              "type": "turnElapsed",
+              "enabled": false,
+              "afterMinutes": 60,
+              "oncePerTurn": true,
+              "prompt": "This turn has been running for an hour. Summarize progress, note remaining work, and suggest a stopping point."
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+With `onPrompt` left at its default `false`, the midnight event fires only once at the scheduled time while a turn is active. It does not attach to messages sent later that night. To catch a prompt inside an overnight window instead, set `windowMinutes` and `onPrompt: true`. The once-per-day claim prevents a second trigger in the same local day for the same session. Use `"scope": "global"` if you want one claim shared across sessions.
+
+`sessionReturn` attaches its event to the qualifying user-message context. A new session or a gap longer than `afterMinutes` inside the local window triggers it once per day. Set `oncePerDay: false` if you want every qualifying return to trigger it.
+
+`turnElapsed` sends a hidden synthetic event while work is active. It fires once per turn by default, then stamps the event so a timer tick or plugin reload cannot duplicate it. Set `oncePerTurn: false` to repeat every `afterMinutes` within the same turn.
 
 ### TUI options
 
@@ -121,7 +214,7 @@ With this rule in place, the default plugin setup is enough. No checkpoint promp
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0"]
 }
 ```
 
@@ -135,7 +228,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -155,7 +248,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -175,7 +268,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -195,7 +288,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -217,7 +310,7 @@ No options are needed. The model gets hidden `<t>HH:MM</t>` clocks, compact queu
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0"]
 }
 ```
 
@@ -229,7 +322,7 @@ Keep hidden time context for the model, but turn off visible timestamps and chec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "enabled": false,
         "server": { "checkpoints": { "enabled": false } }
@@ -247,7 +340,7 @@ Useful for long builds or audits where five-minute updates are too frequent:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": { "checkpoints": { "intervalMinutes": 10 } }
       }
@@ -264,7 +357,7 @@ Show local times in the TUI without adding hidden time tags or checkpoints to mo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": { "enabled": false }
       }
@@ -281,7 +374,7 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "enabled": false,
         "server": { "enabled": true }
@@ -299,7 +392,7 @@ By default `<got>+Ns</got>` is only added when a message waits at least five sec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "server": { "queueWaitSeconds": 2 }
       }
@@ -316,7 +409,7 @@ Keep the visible `HH:MM` message stamps but omit the date-only assistant footer 
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "showDate": false
       }
@@ -333,7 +426,7 @@ Keep the package installed but disable both parts:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.0",
       "options": {
         "enabled": false,
         "server": { "enabled": false }
@@ -356,6 +449,7 @@ The server part attaches hidden minimal tags to user messages before each model 
   `<got>+12s</got>`.
   It tells the assistant the message may refer to stale work. Short waits add no tag.
 - **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Each new user message resets the baseline, so the elapsed time and next checkpoint are measured from the latest message. When the turn ends, active monitoring and the checkpoint timer stop until the next turn. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint is a compact hidden tag carrying the exact elapsed minutes since the latest user message, for example `<checkpoint>5m</checkpoint>`, `<checkpoint>10m</checkpoint>` and `<checkpoint>15m</checkpoint>`. The number is a fresh measurement, not cumulative with earlier checkpoint tags or status labels, and each user message resets the baseline. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended after the tag as optional reinforcement. A single shared interval timer polls all active sessions. Each session gets at most one checkpoint job per interval bucket, even when multiple plugin instances are loaded or several sessions are active. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
+- **Configurable events.** `server.events` can emit explicit `<event>name</event>` triggers for `localTime` schedules and `sessionReturn` windows. Events are off by default, carry at most one trigger per local day per session unless configured otherwise, and never repeat on every message. See [Configurable events](#configurable-events).
 - **Scope.** Only root sessions are tracked. Subagent sessions are left alone.
 
 The checkpoint text is a hidden prompt to the assistant, not a visible UI notification. If a model or client ignores hidden synthetic messages, only the visible TUI timestamps remain.
