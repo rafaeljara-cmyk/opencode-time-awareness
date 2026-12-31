@@ -54,11 +54,8 @@ you do not want them.
   greet by local time of day (morning before noon, afternoon from noon to
   19:00, evening after 19:00), check the local weather and forecast, mention the
   temperature range and rain chance briefly, ask how the owner is doing, and
-  recap the previous active day's work. Include returns after a late-night
-  session that ended after midnight even when it is the same calendar date. A
-  date or offset shown inside `<t>` marks a new day or offset. If more than one
-  day passed, acknowledge the gap briefly. Follow the event prompt when it
-  narrows this ritual.
+  recap the previous active day's work. Follow the event prompt when it narrows
+  this ritual.
 - A `<got>` tag means the message was queued, not that the owner left and
   returned. Treat it as delayed context for the current session and never as a
   return event.
