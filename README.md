@@ -26,6 +26,83 @@ The package exports both the server part (`time-awareness`) and the TUI part (`m
 
 Reload OpenCode after installing. OpenCode watches config and plugin changes; use `/reload` or `opencode service restart` if a local install does not appear.
 
+## Configure
+
+Pass options in the object form of the plugin entry in `~/.config/opencode/opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness",
+      "options": {
+        "enabled": true,
+        "server": {
+          "enabled": true,
+          "context": true,
+          "queueWaitSeconds": 5,
+          "checkpoints": {
+            "enabled": true,
+            "intervalMinutes": 5
+          }
+        },
+        "userMessages": true,
+        "assistantMessages": true,
+        "showDate": true,
+        "showSeconds": false,
+        "showSessionPanel": false,
+        "dateFormat": "custom",
+        "datePattern": "MMM DD",
+        "hourFormat": "24"
+      }
+    }
+  ]
+}
+```
+
+### Server options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `server.enabled` | `true` | Turn the server time-context and checkpoint part on or off. |
+| `server.context` | `true` | Turn the hidden `<time>`, `<got>`, and `<end>` tags on or off. |
+| `server.queueWaitSeconds` | `5` | Minimum queue wait before adding `<got>`. Set `0` to disable queue-wait tags. |
+| `server.checkpoints.enabled` | `true` | Turn hidden elapsed-time checkpoints on or off. |
+| `server.checkpoints.intervalMinutes` | `5` | Minutes between checkpoints. A positive number; checkpoints fire at each interval, for example 10, 20, 30 minutes. |
+
+Common examples:
+
+```jsonc
+// No elapsed-time checkpoints
+{ "server": { "checkpoints": { "enabled": false } } }
+
+// Checkpoint every 10 minutes
+{ "server": { "checkpoints": { "intervalMinutes": 10 } } }
+
+// No hidden time context at all
+{ "server": { "enabled": false } }
+
+// Keep checkpoints but hide the time tags
+{ "server": { "context": false } }
+```
+
+### TUI options
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `true` | Turn all visible TUI timestamps on or off. |
+| `userMessages` | `true` | Show the right-aligned `HH:MM` below user messages. |
+| `assistantMessages` | `true` | Append the completion timestamp to the assistant footer. |
+| `showDate` | `true` | Include the weekday and date in the assistant footer timestamp. |
+| `showSeconds` | `false` | Include seconds in the assistant footer timestamp. |
+| `showSessionPanel` | `false` | Show the optional session timeline panel. |
+| `dateFormat` | `custom` | `locale`, `dmy`, `mdy`, `ymd`, or `custom`. |
+| `datePattern` | `MMM DD` | Date tokens for `custom`, for example `YYYY-MM-DD`. |
+| `hourFormat` | `24` | `locale`, `24`, or `12` for the assistant footer. |
+
+To turn all visible timestamps off, set `"enabled": false` or run `/timestamp` in the TUI. The settings dialog (`/timestamp-settings`) writes `message-timestamps.json`; when that file exists it takes precedence over plugin options. Delete the file or keep it absent to manage TUI settings only from `opencode.jsonc`.
+
 ## What the model sees
 
 The server part attaches hidden metadata to user messages before each model call. Nothing is added to the visible transcript.
@@ -37,7 +114,7 @@ The server part attaches hidden metadata to user messages before each model call
   `<got>23:47:58 +12s</got>`.
   Short waits add no tag.
 - **Finish notice.** After a root-session turn finishes, the plugin queues a hidden `<end>YYYY-MM-DD HH:MM:SS ±HH:MM</end>` notice. It is not a new user turn and is used to calculate the next send gap.
-- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at 5 minutes, then at 10, 15, 20 minutes and so on. Each checkpoint asks for a brief status update with what is done, what is running, and what comes next. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
+- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint asks for a brief status update with what is done, what is running, and what comes next. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
 - **Scope.** Only root sessions are tracked. Subagent sessions are left alone.
 
 The checkpoint text is a hidden prompt to the assistant, not a visible UI notification. If a model or client ignores hidden synthetic messages, only the visible TUI timestamps remain.

@@ -1,7 +1,8 @@
 import { Plugin } from "@opencode/plugin"
 
-const CHECKPOINT_MS = 5 * 60 * 1000
 const CHECK_EVERY_MS = 15 * 1000
+const DEFAULT_CHECKPOINT_MINUTES = 5
+const DEFAULT_QUEUE_WAIT_SECONDS = 5
 const checkpointClaims = new Set<string>()
 
 function formatDuration(ms: number): string {
@@ -78,9 +79,34 @@ function appendContextText(message: any, suffix: string): void {
   }
 }
 
+function positiveNumber(value: unknown, fallback: number): number {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? number : fallback
+}
+
 export default Plugin.define({
   id: "time-awareness",
   async setup(ctx) {
+    const options = ((ctx as any).options ?? {}) as Record<string, any>
+    const serverOptions =
+      options.server && typeof options.server === "object"
+        ? (options.server as Record<string, any>)
+        : {}
+    if (serverOptions.enabled === false) return async () => {}
+    const contextEnabled = serverOptions.context !== false
+    const checkpointOptions =
+      serverOptions.checkpoints && typeof serverOptions.checkpoints === "object"
+        ? (serverOptions.checkpoints as Record<string, any>)
+        : {}
+    const checkpointsEnabled = checkpointOptions.enabled !== false
+    if (!contextEnabled && !checkpointsEnabled) return async () => {}
+    const checkpointMs =
+      positiveNumber(checkpointOptions.intervalMinutes, DEFAULT_CHECKPOINT_MINUTES) * 60 * 1000
+    const queueWaitMs =
+      Number(serverOptions.queueWaitSeconds ?? DEFAULT_QUEUE_WAIT_SECONDS) > 0
+        ? Number(serverOptions.queueWaitSeconds ?? DEFAULT_QUEUE_WAIT_SECONDS) * 1000
+        : 0
+
     const active = new Map<
       string,
       { startedAt: number; lastNoticeAt: number; pendingInboxID?: string }
@@ -104,8 +130,8 @@ export default Plugin.define({
       const now = Date.now()
       const startedAt = lastUserMessageAt.get(sessionID) ?? state.startedAt
       const elapsed = now - startedAt
-      if (elapsed < CHECKPOINT_MS || now - state.lastNoticeAt < CHECKPOINT_MS) return
-      const bucket = Math.floor(elapsed / CHECKPOINT_MS)
+      if (elapsed < checkpointMs || now - state.lastNoticeAt < checkpointMs) return
+      const bucket = Math.floor(elapsed / checkpointMs)
       const claimKey = `${sessionID}:${startedAt}:${bucket}`
       if (checkpointClaims.has(claimKey)) {
         state.lastNoticeAt = now
@@ -157,14 +183,18 @@ export default Plugin.define({
         const session = await ctx.session.get({ sessionID: event.sessionID })
         if (session.parentID) return
         const now = Date.now()
-        lastUserMessageAt.set(event.sessionID, now)
-        active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
-        for (const key of checkpointClaims) {
-          if (key.startsWith(`${event.sessionID}:`)) checkpointClaims.delete(key)
+        if (checkpointsEnabled) {
+          lastUserMessageAt.set(event.sessionID, now)
+          active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
+          for (const key of checkpointClaims) {
+            if (key.startsWith(`${event.sessionID}:`)) checkpointClaims.delete(key)
+          }
         }
-        ;(event as any).metadata = {
-          ...((event as any).metadata ?? {}),
-          timeAwarenessSentAt: now,
+        if (contextEnabled) {
+          ;(event as any).metadata = {
+            ...((event as any).metadata ?? {}),
+            timeAwarenessSentAt: now,
+          }
         }
       } catch {
         // Never block prompt admission when tracking fails.
@@ -172,72 +202,76 @@ export default Plugin.define({
     })
 
     const deliveryCache = new Map<string, number>()
-    const contextRegistration = await ctx.session.hook("context", async (event) => {
-      try {
-        const messages = event.messages as any[]
-        for (let index = 0; index < messages.length; index += 1) {
-          const message = messages[index]
-          const metadata = message?.metadata
-          if (message?.role !== "user" || typeof metadata?.timeAwarenessSentAt !== "number") continue
-          const sentAt = metadata.timeAwarenessSentAt
-          if (!(sentAt > 0)) continue
-          const text = contextText(message)
-          if (text.includes("<time>")) continue
-          const messageID = String(message.id ?? `${sentAt}:${index}`)
-          let deliveredAt = deliveryCache.get(messageID)
-          if (!deliveredAt) {
-            try {
-              const stored: any = await ctx.storage.get(`delivery:${messageID}`)
-              if (stored && Number.isFinite(Number(stored.deliveredAt))) {
-                deliveredAt = Number(stored.deliveredAt)
+    const contextRegistration = contextEnabled
+      ? await ctx.session.hook("context", async (event) => {
+          try {
+            const messages = event.messages as any[]
+            for (let index = 0; index < messages.length; index += 1) {
+              const message = messages[index]
+              const metadata = message?.metadata
+              if (message?.role !== "user" || typeof metadata?.timeAwarenessSentAt !== "number") {
+                continue
               }
-            } catch {
-              // fall through to compute a delivery record
-            }
-          }
-          if (!deliveredAt) {
-            deliveredAt = Date.now()
-            try {
-              await ctx.storage.set(`delivery:${messageID}`, { deliveredAt })
-            } catch {
-              // keep the in-memory record for this run
-            }
-          }
-          deliveryCache.set(messageID, deliveredAt)
+              const sentAt = metadata.timeAwarenessSentAt
+              if (!(sentAt > 0)) continue
+              const text = contextText(message)
+              if (text.includes("<time>")) continue
+              const messageID = String(message.id ?? `${sentAt}:${index}`)
+              let deliveredAt = deliveryCache.get(messageID)
+              if (!deliveredAt) {
+                try {
+                  const stored: any = await ctx.storage.get(`delivery:${messageID}`)
+                  if (stored && Number.isFinite(Number(stored.deliveredAt))) {
+                    deliveredAt = Number(stored.deliveredAt)
+                  }
+                } catch {
+                  // fall through to compute a delivery record
+                }
+              }
+              if (!deliveredAt) {
+                deliveredAt = Date.now()
+                try {
+                  await ctx.storage.set(`delivery:${messageID}`, { deliveredAt })
+                } catch {
+                  // keep the in-memory record for this run
+                }
+              }
+              deliveryCache.set(messageID, deliveredAt)
 
-          let lastFinish = 0
-          for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
-            const candidate = messages[earlier]
-            if (candidate?.metadata?.source !== "time-awareness.finish-time") continue
-            const endMatch = contextText(candidate).match(/<end>([^<]+)<\/end>/)
-            if (endMatch) {
-              const parsed = parseCompactTimestamp(endMatch[1])
-              if (parsed > 0) lastFinish = parsed
-              break
+              let lastFinish = 0
+              for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+                const candidate = messages[earlier]
+                if (candidate?.metadata?.source !== "time-awareness.finish-time") continue
+                const endMatch = contextText(candidate).match(/<end>([^<]+)<\/end>/)
+                if (endMatch) {
+                  const parsed = parseCompactTimestamp(endMatch[1])
+                  if (parsed > 0) lastFinish = parsed
+                  break
+                }
+              }
+              const gap =
+                lastFinish > 0
+                  ? `; since prev finish ${formatGap(Math.max(0, sentAt - lastFinish))}`
+                  : ""
+              let suffix = ` <time>${compactTimestamp(new Date(sentAt))}${gap}</time>`
+              const elapsedMs = Math.max(0, deliveredAt - sentAt)
+              if (queueWaitMs > 0 && elapsedMs >= queueWaitMs) {
+                const deliveredDate = new Date(deliveredAt)
+                const sentAtDate = compactTimestamp(new Date(sentAt)).slice(0, 10)
+                const deliveredDay = compactTimestamp(deliveredDate).slice(0, 10)
+                const deliveredLabel =
+                  deliveredDay === sentAtDate
+                    ? compactClock(deliveredDate)
+                    : compactTimestamp(deliveredDate)
+                suffix += ` <got>${deliveredLabel} +${formatGap(elapsedMs)}</got>`
+              }
+              appendContextText(message, suffix)
             }
+          } catch {
+            // Never block a model call when delivery timing is unavailable.
           }
-          const gap =
-            lastFinish > 0
-              ? `; since prev finish ${formatGap(Math.max(0, sentAt - lastFinish))}`
-              : ""
-          let suffix = ` <time>${compactTimestamp(new Date(sentAt))}${gap}</time>`
-          const elapsedMs = Math.max(0, deliveredAt - sentAt)
-          if (elapsedMs >= 5000) {
-            const deliveredDate = new Date(deliveredAt)
-            const sentAtDate = compactTimestamp(new Date(sentAt)).slice(0, 10)
-            const deliveredDay = compactTimestamp(deliveredDate).slice(0, 10)
-            const deliveredLabel =
-              deliveredDay === sentAtDate
-                ? compactClock(deliveredDate)
-                : compactTimestamp(deliveredDate)
-            suffix += ` <got>${deliveredLabel} +${formatGap(elapsedMs)}</got>`
-          }
-          appendContextText(message, suffix)
-        }
-      } catch {
-        // Never block a model call when delivery timing is unavailable.
-      }
-    })
+        })
+      : null
 
     const finishClaimed = new Set<string>()
     const isOwnSession = (session: any) =>
@@ -262,6 +296,7 @@ export default Plugin.define({
           const sessionID = String(data?.sessionID ?? "")
           if (!sessionID) continue
           if (event.type === "session.inbox.delivered") {
+            if (!checkpointsEnabled) continue
             const state = active.get(sessionID)
             if (!state) continue
             const inboxID = String(data?.inboxID ?? "")
@@ -271,13 +306,13 @@ export default Plugin.define({
             }
           } else if (event.type === "session.execution.started") {
             finishClaimed.delete(sessionID)
-            if (!active.has(sessionID)) {
+            if (checkpointsEnabled && !active.has(sessionID)) {
               const now = Date.now()
               active.set(sessionID, { startedAt: now, lastNoticeAt: now })
             }
           } else if (event.type === "session.execution.succeeded") {
-            active.delete(sessionID)
-            if (finishClaimed.has(sessionID)) continue
+            if (checkpointsEnabled) active.delete(sessionID)
+            if (!contextEnabled || finishClaimed.has(sessionID)) continue
             try {
               const session = await ctx.session.get({ sessionID })
               if (!isOwnSession(session)) continue
@@ -295,7 +330,7 @@ export default Plugin.define({
             } catch {
               // Leave the completed turn alone if the finish notice cannot be queued.
             }
-          } else {
+          } else if (checkpointsEnabled) {
             active.delete(sessionID)
           }
         }
@@ -304,16 +339,18 @@ export default Plugin.define({
       }
     })()
 
-    const timer = setInterval(() => {
-      for (const sessionID of active.keys()) void sendCheckpoint(sessionID)
-    }, CHECK_EVERY_MS)
+    const timer = checkpointsEnabled
+      ? setInterval(() => {
+          for (const sessionID of active.keys()) void sendCheckpoint(sessionID)
+        }, CHECK_EVERY_MS)
+      : null
 
     return async () => {
-      clearInterval(timer)
+      if (timer) clearInterval(timer)
       controller.abort()
       await eventLoop
       await registration.dispose()
-      await contextRegistration.dispose()
+      if (contextRegistration) await contextRegistration.dispose()
     }
   },
 })
