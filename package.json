@@ -1,7 +1,7 @@
 {
   "name": "opencode-time-awareness",
-  "version": "0.3.3",
-  "description": "OpenCode plugin for visible message timestamps, hidden time context, queue-wait awareness, and elapsed-time checkpoints.",
+  "version": "0.4.0",
+  "description": "OpenCode plugin for visible message timestamps, minimal hidden clock context, compact queue-delay awareness, and compact elapsed-time checkpoints.",
   "type": "module",
   "license": "MIT",
   "author": "Rafael Jara",

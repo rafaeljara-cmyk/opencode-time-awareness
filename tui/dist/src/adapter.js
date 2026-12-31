@@ -1,6 +1,6 @@
-import { RGBA, StyledText } from "@opentui/core";
+import { RGBA, StyledText, TextRenderable } from "@opentui/core";
 import { isEnabled } from "./config.js";
-import { formatClock, formatTimestamp } from "./timestamps.js";
+import { formatClock } from "./timestamps.js";
 const SEPARATOR = " · ";
 const USER_PREFIX = "\n";
 const STAMP_KEY = Symbol.for("message-timestamps.stamps");
@@ -241,6 +241,29 @@ function findLastMatch(root, predicate) {
     }
     return match;
 }
+function collectNodesByIDPrefix(root, prefix) {
+    const result = [];
+    const seen = new Set();
+    const stack = [root];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (node === undefined || seen.has(node)) {
+            continue;
+        }
+        seen.add(node);
+        if (typeof node.id === "string" && node.id.startsWith(prefix)) {
+            result.push(node);
+        }
+        const children = childList(node);
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+            const child = children[index];
+            if (isRenderNode(child) && !seen.has(child)) {
+                stack.push(child);
+            }
+        }
+    }
+    return result;
+}
 function buildParentMap(root) {
     const parents = new Map();
     const seen = new Set();
@@ -361,9 +384,160 @@ function referencesOtherMessage(nodeID, currentID, messages) {
     }
     return false;
 }
+function lastMessageTextLeaf(start) {
+    const seen = new Set();
+    const stack = [start];
+    let found = null;
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (node === undefined || seen.has(node)) {
+            continue;
+        }
+        seen.add(node);
+        if (isTextLeaf(node)) {
+            const text = typeof node.plainText === "string" ? node.plainText : "";
+            if (isMarkdownTextLeaf(node) && text.trim() && !/^[-*+]\s*$/.test(text.trim())) {
+                found = node;
+            }
+            continue;
+        }
+        const children = childList(node);
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+            if (isRenderNode(children[index]) && !seen.has(children[index])) {
+                stack.push(children[index]);
+            }
+        }
+    }
+    return found;
+}
+function messageTextLeaves(root, messageId, row) {
+    const partRows = collectNodesByIDPrefix(root, `session-part:${messageId}:text:`);
+    if (partRows.length > 0) {
+        return partRows
+            .map((partRow) => {
+                const leaf = isTextLeaf(partRow) ? partRow : findTextLeafDescendant(partRow, 6, 200);
+                return leaf && isMarkdownTextLeaf(leaf) ? { row: partRow, leaf } : null;
+            })
+            .filter(Boolean);
+    }
+    if (row === null) {
+        return [];
+    }
+    const leaf = lastMessageTextLeaf(row);
+    return leaf ? [{ row, leaf }] : [];
+}
+function footerLeafForMessage(root, parentMap, tryID, message, messages) {
+    const prefix = `session-part:${message.id}:`;
+    const lastRow = findLastMatch(root, (node) => {
+        if (typeof node.id !== "string") {
+            return false;
+        }
+        return node.id === message.id || node.id.startsWith(prefix);
+    });
+    if (lastRow === null) {
+        return null;
+    }
+    const parent = parentMap.get(lastRow);
+    if (parent === undefined) {
+        return null;
+    }
+    const siblings = childList(parent);
+    const index = siblings.indexOf(lastRow);
+    if (index < 0) {
+        return null;
+    }
+    const candidate = siblings[index + 1];
+    if (!isRenderNode(candidate) || !isContainer(candidate) || isTextLeaf(candidate)) {
+        return null;
+    }
+    if (typeof candidate.id === "string" && referencesOtherMessage(candidate.id, message.id, messages)) {
+        return null;
+    }
+    const leaf = findTextLeafDescendant(candidate, 2, 20);
+    return leaf !== null && leaf.add !== undefined ? leaf : null;
+}
+function nextSiblingAfterMessageRow(root, parentMap, messageId) {
+    const row = findNodeByID(root, messageId);
+    if (row === null) {
+        return undefined;
+    }
+    const parent = parentMap.get(row);
+    if (parent === undefined) {
+        return undefined;
+    }
+    const siblings = childList(parent);
+    const index = siblings.indexOf(row);
+    if (index < 0) {
+        return undefined;
+    }
+    return siblings[index + 1];
+}
+function hasInlineStampChild(row) {
+    for (const child of childList(row)) {
+        if (child && typeof child === "object" && typeof child.__gridleryInlineStamp === "string") {
+            return child;
+        }
+    }
+    return null;
+}
+function inlineStampKey(sessionID, messageId) {
+    return `i:${sessionID}:${messageId}`;
+}
+function pendingInlineStamp(root, sessionID, store, messages, parentMap) {
+    const assistantById = new Map();
+    for (const message of messages) {
+        if (message.role === "assistant" && typeof message.id === "string") {
+            assistantById.set(message.id, message);
+        }
+    }
+    if (assistantById.size === 0) {
+        return false;
+    }
+    const rows = [];
+    const seen = new Set();
+    const stack = [root];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (node === undefined || seen.has(node)) {
+            continue;
+        }
+        seen.add(node);
+        if (typeof node.id === "string" && assistantById.has(node.id)) {
+            rows.push(node);
+        }
+        const children = childList(node);
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+            if (isRenderNode(children[index]) && !seen.has(children[index])) {
+                stack.push(children[index]);
+            }
+        }
+    }
+    for (const row of rows) {
+        const message = assistantById.get(row.id);
+        const marker = hasInlineStampChild(row);
+        if (!message.hasText) {
+            if (marker !== null) {
+                return true;
+            }
+            continue;
+        }
+        if (marker !== null) {
+            continue;
+        }
+        const targets = messageTextLeaves(root, message.id, row);
+        if (targets.some((target) => (typeof target.leaf.plainText === "string" ? target.leaf.plainText.trim() : ""))) {
+            return true;
+        }
+    }
+    return false;
+}
 export function createAdapter(deps) {
     let failed = false;
     const store = getStampStore();
+    store.signature = null;
+    const renderer = deps.renderer;
+    const inlineSeen = new Map();
+    const inlineStampNodes = new Map();
     const clearStamps = (resetDedupe = true) => {
         const tracked = new Map();
         for (const entry of store.inserted) {
@@ -412,6 +586,13 @@ export function createAdapter(deps) {
             }
         }
         store.inserted.length = 0;
+        inlineSeen.clear();
+        for (const node of inlineStampNodes.values()) {
+            try {
+                node.parent?.remove?.(node);
+            } catch {}
+        }
+        inlineStampNodes.clear();
         if (resetDedupe) {
             store.userStamped = new WeakSet();
             store.footerStamped = new WeakSet();
@@ -431,13 +612,20 @@ export function createAdapter(deps) {
         failed = true;
         deps.onError?.(error);
     };
-    const textFor = (ms, config, now) => formatTimestamp(ms, {
-        showDate: config.showDate,
-        showSeconds: config.showSeconds,
-        dateFormat: config.dateFormat,
-        datePattern: config.datePattern,
-        hourFormat: config.hourFormat,
-    }, now);
+    const footerDateText = (ms, config) => {
+        if (!config.showDate) {
+            return "";
+        }
+        try {
+            return new Intl.DateTimeFormat("en-US", {
+                weekday: "short",
+                month: "short",
+                day: "numeric",
+            }).format(ms);
+        } catch {
+            return "";
+        }
+    };
     const applyUser = (root, sessionID, message, config, now) => {
         if (!isEnabled(config, "user")) {
             return true;
@@ -483,94 +671,163 @@ export function createAdapter(deps) {
         store.texts.set(key, value);
         return true;
     };
+    const applyInlineAssistant = (root, sessionID, message, messageRow, now) => {
+        if (!renderer || messageRow === null) {
+            return true;
+        }
+        const existingMarker = hasInlineStampChild(messageRow);
+        const targets = messageTextLeaves(root, message.id, messageRow);
+        if (targets.length === 0) {
+            return true;
+        }
+        const key = inlineStampKey(sessionID, message.id);
+        const original = targets
+            .map((target) => (typeof target.leaf.plainText === "string" ? target.leaf.plainText : ""))
+            .join("\n");
+        if (!original.trim()) {
+            return true;
+        }
+        const seen = inlineSeen.get(key);
+        if (existingMarker === null) {
+            if (seen === undefined || seen.text !== original) {
+                inlineSeen.set(key, { text: original, at: now });
+                return false;
+            }
+            if (now - seen.at < 120) {
+                return false;
+            }
+        }
+        const ms = positive(message.textTime) ?? positive(message.time?.created) ?? positive(now);
+        if (ms === null) {
+            return true;
+        }
+        const time = formatClock(ms, "24", false);
+        const measuredWidth = nodeLayoutWidth(messageRow) || nodeLayoutWidth(targets[0].leaf);
+        const cachedWidth = Number.isFinite(store.userWidth) && store.userWidth > 0 ? store.userWidth : 0;
+        const width = measuredWidth || cachedWidth;
+        if (width <= 0) {
+            return false;
+        }
+        const padding = width > time.length ? width - time.length - 2 : 0;
+        const content = " ".repeat(Math.max(0, padding)) + time;
+        if (existingMarker !== null) {
+            const current = typeof existingMarker.plainText === "string" ? existingMarker.plainText : "";
+            if (current !== content) {
+                try {
+                    existingMarker.content = content;
+                } catch {}
+            }
+            inlineStampNodes.set(message.id, existingMarker);
+            store.stamped.add(key);
+            store.texts.set(key, content);
+            return true;
+        }
+        const fg = stampColor(targets[0].leaf);
+        try {
+            const stamp = new TextRenderable(renderer, {
+                content,
+                wrapMode: "none",
+                selectable: false,
+            });
+            if (fg) {
+                stamp.fg = fg;
+            }
+            stamp.__gridleryInlineStamp = key;
+            messageRow.add(stamp);
+            inlineStampNodes.set(message.id, stamp);
+            inlineSeen.delete(key);
+            store.stamped.add(key);
+            store.texts.set(key, content);
+        } catch {
+            return true;
+        }
+        return true;
+    };
     const applyAssistant = (root, sessionID, parentMap, message, config, now, messages) => {
         if (!isEnabled(config, "assistant")) {
-            return;
+            return true;
+        }
+        const messageRow = findNodeByID(root, message.id);
+        if (!message.hasText) {
+            const marker = messageRow !== null ? hasInlineStampChild(messageRow) : null;
+            if (marker) {
+                try {
+                    marker.parent?.remove?.(marker);
+                } catch {}
+                inlineStampNodes.delete(message.id);
+            }
+            return true;
+        }
+        applyInlineAssistant(root, sessionID, message, messageRow, now);
+        const footerLeaf = footerLeafForMessage(root, parentMap, messageRow, message, messages);
+        if (footerLeaf === null) {
+            return true;
         }
         const ms = positive(message.time?.completed);
         if (ms === null) {
-            return;
-        }
-        const prefix = `session-part:${message.id}:`;
-        const lastRow = findLastMatch(root, (node) => {
-            if (typeof node.id !== "string") {
-                return false;
-            }
-            return node.id === message.id || node.id.startsWith(prefix);
-        });
-        if (lastRow === null) {
-            return;
-        }
-        const parent = parentMap.get(lastRow);
-        if (parent === undefined) {
-            return;
-        }
-        const siblings = childList(parent);
-        const index = siblings.indexOf(lastRow);
-        if (index < 0) {
-            return;
-        }
-        const candidate = siblings[index + 1];
-        if (!isRenderNode(candidate)) {
-            return;
-        }
-        if (!isContainer(candidate) || isTextLeaf(candidate)) {
-            return;
-        }
-        if (typeof candidate.id === "string" && referencesOtherMessage(candidate.id, message.id, messages)) {
-            return;
-        }
-        const leaf = findTextLeafDescendant(candidate, 2, 20);
-        if (leaf === null || leaf.add === undefined) {
-            return;
+            return true;
         }
         const key = `a:${sessionID}:${message.id}`;
-        if (store.footerStamped.has(leaf) || carriesStamp(store, key, leaf)) {
-            store.footerStamped.add(leaf);
-            return;
+        const dateText = footerDateText(ms, config);
+        if (!dateText) {
+            return true;
         }
-        const value = SEPARATOR + textFor(ms, config, now);
-        const fg = stampColor(leaf);
+        const value = SEPARATOR + dateText;
+        const stampPattern = /^ · [A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}(?:, \d{2}:\d{2})?$/;
+        const children = textChildList(footerLeaf);
+        const existingStamp = children.find((child) => stampPattern.test(childText(child) ?? ""));
+        if (existingStamp !== undefined) {
+            if (childText(existingStamp) === value) {
+                store.footerStamped.add(footerLeaf);
+                store.stamped.add(key);
+                store.texts.set(key, value);
+                return true;
+            }
+            try {
+                footerLeaf.remove?.(existingStamp);
+            } catch {}
+        }
+        const fg = stampColor(footerLeaf);
         const styled = stampValue(value, fg);
-        const children = textChildList(leaf);
+        const remainingChildren = textChildList(footerLeaf);
         const durationPattern = /^\s*·\s*(?:\d+ms|\d+(?:\.\d+)?s|\d+m \d+s|\d+h \d+m|\d+d \d+h)\s*$/;
-        const durationIndex = children.findIndex((child) => durationPattern.test(childText(child) ?? ""));
+        const durationIndex = remainingChildren.findIndex((child) => durationPattern.test(childText(child) ?? ""));
         const place = (child) => {
             try {
-                if (durationIndex >= 0 && leaf.insertBefore !== undefined) {
-                    leaf.insertBefore(child, children[durationIndex]);
-                    const list = textChildList(leaf);
+                if (durationIndex >= 0 && footerLeaf.insertBefore !== undefined) {
+                    footerLeaf.insertBefore(child, remainingChildren[durationIndex]);
+                    const list = textChildList(footerLeaf);
                     const index = list.indexOf(child);
                     return { start: index >= 0 ? index : durationIndex, count: 1 };
                 }
-            }
-            catch {
+            } catch {
                 return null;
             }
-            return appendStamp(leaf, child);
+            return appendStamp(footerLeaf, child);
         };
         const placement = place(styled) ?? place(value);
         if (placement === null) {
-            return;
+            return true;
         }
-        store.inserted.push({ leaf, start: placement.start, count: placement.count });
-        store.footerStamped.add(leaf);
+        store.inserted.push({ leaf: footerLeaf, start: placement.start, count: placement.count });
+        store.footerStamped.add(footerLeaf);
         store.stamped.add(key);
         store.texts.set(key, value);
+        return true;
     };
     const update = (sessionID, root, messages) => {
         if (failed || !store.enabled) {
             return false;
         }
+        const parentMap = buildParentMap(root);
         const signature = signatureOf(sessionID, messages);
-        if (store.signature === signature) {
+        if (store.signature === signature && !pendingInlineStamp(root, sessionID, store, messages, parentMap)) {
             return false;
         }
         let retry = false;
         try {
             const config = deps.getConfig();
             const now = deps.now?.() ?? Date.now();
-            const parentMap = buildParentMap(root);
             for (const message of messages) {
                 if (message.role === "user") {
                     if (applyUser(root, sessionID, message, config, now) === false) {
@@ -578,7 +835,9 @@ export function createAdapter(deps) {
                     }
                 }
                 else {
-                    applyAssistant(root, sessionID, parentMap, message, config, now, messages);
+                    if (applyAssistant(root, sessionID, parentMap, message, config, now, messages) === false) {
+                        retry = true;
+                    }
                 }
             }
             if (!retry) {

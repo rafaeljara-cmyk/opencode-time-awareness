@@ -11,26 +11,33 @@ function checkpointClaimSet(): Set<string> {
 }
 const checkpointClaims = checkpointClaimSet()
 
-function formatDuration(ms: number): string {
-  const totalSeconds = Math.max(0, Math.round(ms / 1000))
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  if (minutes === 0) return `${seconds}s`
-  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`
+function pad2(value: number): string {
+  return String(value).padStart(2, "0")
 }
 
-function compactTimestamp(now = new Date()): string {
-  const pad = (value: number) => String(value).padStart(2, "0")
+function localDay(now: Date): string {
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+}
+
+function localOffset(now: Date): string {
   const offsetMinutes = -now.getTimezoneOffset()
   const sign = offsetMinutes >= 0 ? "+" : "-"
   const absoluteOffset = Math.abs(offsetMinutes)
-  const offset = `${sign}${pad(Math.floor(absoluteOffset / 60))}:${pad(absoluteOffset % 60)}`
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} ${offset}`
+  return `${sign}${pad2(Math.floor(absoluteOffset / 60))}:${pad2(absoluteOffset % 60)}`
 }
 
-function compactClock(now = new Date()): string {
-  const pad = (value: number) => String(value).padStart(2, "0")
-  return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+function localClock(now: Date): string {
+  return `${pad2(now.getHours())}:${pad2(now.getMinutes())}`
+}
+
+function timeTag(now: Date, previous?: { day: string; offset: string }): string {
+  const day = localDay(now)
+  const offset = localOffset(now)
+  const clock = localClock(now)
+  if (!previous) return `<t>${clock}</t>`
+  if (previous.day !== day) return `<t>${day} ${clock} ${offset}</t>`
+  if (previous.offset !== offset) return `<t>${clock} ${offset}</t>`
+  return `<t>${clock}</t>`
 }
 
 function formatGap(ms: number): string {
@@ -46,13 +53,6 @@ function formatGap(ms: number): string {
   return hours > 0 ? `${days}d ${hours}h` : `${days}d`
 }
 
-function parseCompactTimestamp(value: string): number {
-  const match = value.match(/(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2}:\d{2})/)
-  if (!match) return 0
-  const parsed = Date.parse(`${match[1]}T${match[2]}${match[3]}`)
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
 function contextText(message: any): string {
   if (typeof message?.text === "string") return message.text
   if (typeof message?.content === "string") return message.content
@@ -66,7 +66,7 @@ function contextText(message: any): string {
 }
 
 function appendContextText(message: any, suffix: string): void {
-  const append = (value: string) => (value.includes("<time>") ? value : `${value}${suffix}`)
+  const append = (value: string) => (value.includes("<t>") || value.includes("<time>") ? value : `${value}${suffix}`)
   if (typeof message?.text === "string") {
     message.text = append(message.text)
     return
@@ -106,8 +106,11 @@ export default Plugin.define({
         : {}
     const checkpointsEnabled = checkpointOptions.enabled !== false
     if (!contextEnabled && !checkpointsEnabled) return async () => {}
-    const checkpointMs =
-      positiveNumber(checkpointOptions.intervalMinutes, DEFAULT_CHECKPOINT_MINUTES) * 60 * 1000
+    const checkpointMinutes = positiveNumber(
+      checkpointOptions.intervalMinutes,
+      DEFAULT_CHECKPOINT_MINUTES,
+    )
+    const checkpointMs = checkpointMinutes * 60 * 1000
     const checkpointPrompt =
       typeof checkpointOptions.prompt === "string" ? checkpointOptions.prompt.trim() : ""
     const queueWaitMs =
@@ -120,7 +123,7 @@ export default Plugin.define({
       { startedAt: number; lastNoticeAt: number; pendingInboxID?: string }
     >()
     const lastUserMessageAt = new Map<string, number>()
-    const finishClaimed = new Set<string>()
+    const lastStampBySession = new Map<string, { day: string; offset: string }>()
     let timer: ReturnType<typeof setInterval> | null = null
     const ensureTimer = () => {
       if (!checkpointsEnabled || timer) return
@@ -176,9 +179,9 @@ export default Plugin.define({
       }
       checkpointClaims.add(claimKey)
       const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
-      const text =
-        `<turn-checkpoint>${compactTimestamp(new Date(now))}; ${formatDuration(elapsed)} since last user message.` +
-        `${reinforcement}</turn-checkpoint>`
+      const minutes = Math.max(1, bucket) * checkpointMinutes
+      const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
+      const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
       try {
         const inbox = await ctx.session.synthetic({
           sessionID,
@@ -208,7 +211,6 @@ export default Plugin.define({
         if (checkpointsEnabled) {
           lastUserMessageAt.set(event.sessionID, now)
           active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
-          finishClaimed.delete(event.sessionID)
           ensureTimer()
           for (const key of checkpointClaims) {
             if (key.startsWith(`${event.sessionID}:`)) checkpointClaims.delete(key)
@@ -239,7 +241,14 @@ export default Plugin.define({
               const sentAt = metadata.timeAwarenessSentAt
               if (!(sentAt > 0)) continue
               const text = contextText(message)
-              if (text.includes("<time>")) continue
+              if (text.includes("<t>") || text.includes("<time>")) continue
+              const eventSessionID =
+                typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
+              const sessionID =
+                eventSessionID || String(message?.sessionID ?? message?.session_id ?? "")
+              const now = new Date(sentAt)
+              const previous = lastStampBySession.get(sessionID)
+              const tag = timeTag(now, previous)
               const messageID = String(message.id ?? `${sentAt}:${index}`)
               let deliveredAt = deliveryCache.get(messageID)
               if (!deliveredAt) {
@@ -262,34 +271,13 @@ export default Plugin.define({
               }
               deliveryCache.set(messageID, deliveredAt)
 
-              let lastFinish = 0
-              for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
-                const candidate = messages[earlier]
-                if (candidate?.metadata?.source !== "time-awareness.finish-time") continue
-                const endMatch = contextText(candidate).match(/<end>([^<]+)<\/end>/)
-                if (endMatch) {
-                  const parsed = parseCompactTimestamp(endMatch[1])
-                  if (parsed > 0) lastFinish = parsed
-                  break
-                }
-              }
-              const gap =
-                lastFinish > 0
-                  ? `; since prev finish ${formatGap(Math.max(0, sentAt - lastFinish))}`
-                  : ""
-              let suffix = ` <time>${compactTimestamp(new Date(sentAt))}${gap}</time>`
+              let suffix = ` ${tag}`
               const elapsedMs = Math.max(0, deliveredAt - sentAt)
               if (queueWaitMs > 0 && elapsedMs >= queueWaitMs) {
-                const deliveredDate = new Date(deliveredAt)
-                const sentAtDate = compactTimestamp(new Date(sentAt)).slice(0, 10)
-                const deliveredDay = compactTimestamp(deliveredDate).slice(0, 10)
-                const deliveredLabel =
-                  deliveredDay === sentAtDate
-                    ? compactClock(deliveredDate)
-                    : compactTimestamp(deliveredDate)
-                suffix += ` <got>${deliveredLabel} +${formatGap(elapsedMs)}</got>`
+                suffix += ` <got>+${formatGap(elapsedMs)}</got>`
               }
               appendContextText(message, suffix)
+              lastStampBySession.set(sessionID, { day: localDay(now), offset: localOffset(now) })
             }
           } catch {
             // Never block a model call when delivery timing is unavailable.
@@ -308,10 +296,6 @@ export default Plugin.define({
         deliveryCache.clear()
       }
     }
-    const isOwnSession = (session: any) =>
-      !session?.parentID &&
-      (!ctx.location?.directory || session?.location?.directory === ctx.location.directory)
-
     const controller = new AbortController()
     const eventLoop = (async () => {
       try {
@@ -341,7 +325,6 @@ export default Plugin.define({
             const now = Date.now()
             lastUserMessageAt.set(sessionID, now)
             active.set(sessionID, { startedAt: now, lastNoticeAt: now })
-            finishClaimed.delete(sessionID)
             ensureTimer()
             for (const key of checkpointClaims) {
               if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
@@ -356,31 +339,10 @@ export default Plugin.define({
               state.lastNoticeAt = Date.now()
             }
           } else if (event.type === "session.execution.started") {
-            finishClaimed.delete(sessionID)
             if (checkpointsEnabled && !active.has(sessionID)) {
               const now = Date.now()
               active.set(sessionID, { startedAt: now, lastNoticeAt: now })
               ensureTimer()
-            }
-          } else if (event.type === "session.execution.succeeded") {
-            if (checkpointsEnabled) stopSession(sessionID)
-            if (!contextEnabled || finishClaimed.has(sessionID)) continue
-            try {
-              const session = await ctx.session.get({ sessionID })
-              if (!isOwnSession(session)) continue
-              finishClaimed.add(sessionID)
-              const now = new Date()
-              await ctx.session.synthetic({
-                sessionID,
-                text: `<end>${compactTimestamp(now)}</end>`,
-                delivery: "steer",
-                resume: false,
-                metadata: {
-                  source: "time-awareness.finish-time",
-                },
-              })
-            } catch {
-              // Leave the completed turn alone if the finish notice cannot be queued.
             }
           } else if (checkpointsEnabled) {
             stopSession(sessionID)

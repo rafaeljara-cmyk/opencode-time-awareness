@@ -88,7 +88,25 @@ function toTimeline(messages) {
         if (typeof id !== "string" || (role !== "user" && role !== "assistant")) {
             continue;
         }
-        result.push({ id, role, time: timelineTime(record.time) });
+        const content = Array.isArray(record.content) ? record.content : [];
+        const textParts = content.filter((part) => part?.type === "text" && typeof part?.text === "string" && part.text.trim());
+        let textTime;
+        if (textParts.length > 0) {
+            for (const part of textParts) {
+                const candidate = Number(part?.time?.completed ?? part?.time?.created ?? part?.time_created ?? part?.time_updated);
+                if (Number.isFinite(candidate) && candidate > 0) {
+                    textTime = candidate;
+                    break;
+                }
+            }
+        }
+        result.push({
+            id,
+            role,
+            time: timelineTime(record.time),
+            hasText: textParts.length > 0,
+            ...(textTime !== undefined ? { textTime } : {}),
+        });
     }
     return result;
 }
@@ -154,6 +172,7 @@ const plugin = {
                 getConfig,
                 now,
                 getWidth: () => Number(context.renderer?.width ?? 0),
+                renderer: context.renderer,
                 onError: () => notify(),
             });
             adapter.setEnabled(config.enabled);

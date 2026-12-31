@@ -2,8 +2,8 @@
 
 An OpenCode V2 plugin that makes time visible in both directions:
 
-- the **server part** gives the model hidden send-time, queue-wait, previous-finish, and elapsed-time context;
-- the **TUI part** shows visible timestamps on user messages and completed assistant responses.
+- the **server part** gives the model a hidden minimal local clock, compact queue-delay awareness, and compact elapsed-time checkpoints;
+- the **TUI part** shows a visible simplified `HH:MM` stamp on user messages and assistant text messages, plus a date-only stamp on the assistant footer.
 
 It is local-only. It makes no network requests, sends no telemetry, and stores only a small delivery timestamp per user message plus the TUI timestamp settings.
 
@@ -64,11 +64,11 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
 | Option | Default | Effect |
 | --- | --- | --- |
 | `server.enabled` | `true` | Turn the server time-context and checkpoint part on or off. |
-| `server.context` | `true` | Turn the hidden `<time>`, `<got>`, and `<end>` tags on or off. |
-| `server.queueWaitSeconds` | `5` | Minimum queue wait before adding `<got>`. Set `0` to disable queue-wait tags. |
+| `server.context` | `true` | Turn the hidden `<t>` and `<got>` tags on or off. |
+| `server.queueWaitSeconds` | `5` | Minimum queue wait before adding compact `<got>+41s</got>`. Set `0` to disable queue-delay tags. |
 | `server.checkpoints.enabled` | `true` | Turn hidden elapsed-time checkpoints on or off. |
 | `server.checkpoints.intervalMinutes` | `5` | Minutes between checkpoints. A positive number; checkpoints fire at each interval, for example 10, 20, 30 minutes. |
-| `server.checkpoints.prompt` | `(empty)` | Optional instruction appended to each checkpoint after the timestamp and elapsed time. Leave it empty when your `AGENTS.md` rule already defines what to do. |
+| `server.checkpoints.prompt` | `(empty)` | Optional instruction appended after each `<checkpoint>5m</checkpoint>` tag. Leave it empty when your `AGENTS.md` rule already defines what to do. |
 
 Common examples:
 
@@ -92,13 +92,13 @@ Common examples:
 | --- | --- | --- |
 | `enabled` | `true` | Turn all visible TUI timestamps on or off. |
 | `userMessages` | `true` | Show the right-aligned `HH:MM` below user messages. |
-| `assistantMessages` | `true` | Append the completion timestamp to the assistant footer. |
-| `showDate` | `true` | Include the weekday and date in the assistant footer timestamp. |
-| `showSeconds` | `false` | Include seconds in the assistant footer timestamp. |
+| `assistantMessages` | `true` | Show a right-aligned `HH:MM` below assistant text messages and a date-only stamp in the assistant footer. |
+| `showDate` | `true` | Include the weekday and date in the assistant footer stamp. The footer has no clock. |
+| `showSeconds` | `false` | Accepted for settings compatibility; visible message stamps stay `HH:MM`. |
 | `showSessionPanel` | `false` | Show the optional session timeline panel. |
-| `hourFormat` | `24` | `locale`, `24`, or `12` for the assistant footer. |
+| `hourFormat` | `24` | Accepted for API and settings compatibility; visible message stamps stay 24-hour `HH:MM`. |
 
-The footer always uses weekday, short month, and day, for example `Mon, Jun 15, 09:30`. The legacy `dateFormat` and `datePattern` keys are accepted for settings compatibility but do not change the footer in this fork.
+Assistant text messages, including the final message, get a right-aligned `HH:MM` below the text. The assistant footer shows only the weekday, short month, and day, for example `Mon, Jun 15`, with no clock. The legacy `dateFormat` and `datePattern` keys are accepted for settings compatibility but do not change the footer in this fork.
 
 To turn all visible timestamps off, set `"enabled": false` or run `/timestamp` in the TUI. The settings dialog (`/timestamp-settings`) writes `message-timestamps.json`; when that file exists it takes precedence over plugin options. Delete the file or keep it absent to manage TUI settings only from `opencode.jsonc`.
 
@@ -106,7 +106,7 @@ To turn all visible timestamps off, set `"enabled": false` or run `/timestamp` i
 
 ### Put the checkpoint rule in `AGENTS.md`
 
-The primary pattern is a rule in the repository or global `AGENTS.md`. The plugin’s job is to deliver the timestamp and elapsed time at each interval; the rule tells the model what to do with it. For example:
+The primary pattern is a rule in the repository or global `AGENTS.md`. The plugin’s job is to deliver a compact checkpoint tag at each interval; the rule tells the model what to do with it. For example:
 
 ```md
 ## Time awareness
@@ -119,13 +119,13 @@ With this rule in place, the default plugin setup is enough. No checkpoint promp
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0"]
 }
 ```
 
 ### Optional prompt reinforcement
 
-If the `AGENTS.md` rule is not enough, or if you want a specific behavior for one session without editing `AGENTS.md`, set `server.checkpoints.prompt`. It is appended to each hidden checkpoint after the timestamp and elapsed time. Leave it unset to rely only on `AGENTS.md`.
+If the `AGENTS.md` rule is not enough, or if you want a specific behavior for one session without editing `AGENTS.md`, set `server.checkpoints.prompt`. It is appended after each hidden checkpoint tag. Leave it unset to rely only on `AGENTS.md`.
 
 **Inline status update.** Reinforce a short done/running/next update and keep working:
 
@@ -133,7 +133,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -153,7 +153,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -173,7 +173,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -193,7 +193,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": {
           "checkpoints": {
@@ -211,11 +211,11 @@ The checkpoint itself is hidden. The model decides whether to respond with visib
 
 ### Default setup: time-aware sessions
 
-No options are needed. The model gets hidden send times, queue-wait tags, finish gaps, and checkpoints every five minutes containing the local time and elapsed time. You see `HH:MM` below each user message and a weekday/date/time stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
+No options are needed. The model gets hidden `<t>HH:MM</t>` clocks, compact queue-delay tags when delivery waits, and hidden checkpoints every five minutes such as `<checkpoint>5m</checkpoint>`. You see `HH:MM` below user messages and assistant text messages, plus a date-only stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0"]
 }
 ```
 
@@ -227,7 +227,7 @@ Keep hidden time context for the model, but turn off visible timestamps and chec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "enabled": false,
         "server": { "checkpoints": { "enabled": false } }
@@ -245,7 +245,7 @@ Useful for long builds or audits where five-minute updates are too frequent:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": { "checkpoints": { "intervalMinutes": 10 } }
       }
@@ -262,7 +262,7 @@ Show local times in the TUI without adding hidden time tags or checkpoints to mo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": { "enabled": false }
       }
@@ -279,7 +279,7 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "enabled": false,
         "server": { "enabled": true }
@@ -291,13 +291,13 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 
 ### Queue-wait visibility
 
-By default `<got>` is only added when a message waits at least five seconds before delivery. Lower the threshold on slow or busy servers, or set it to `0` to remove queue-wait tags entirely:
+By default `<got>+Ns</got>` is only added when a message waits at least five seconds before delivery. Lower the threshold on slow or busy servers, or set it to `0` to remove queue-delay tags entirely:
 
 ```jsonc
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "server": { "queueWaitSeconds": 2 }
       }
@@ -306,18 +306,17 @@ By default `<got>` is only added when a message waits at least five seconds befo
 }
 ```
 
-### 12-hour footer with seconds
+### Hide the assistant footer date
 
-Use a 12-hour clock and seconds on the assistant footer:
+Keep the visible `HH:MM` message stamps but omit the date-only assistant footer stamp:
 
 ```jsonc
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
-        "showSeconds": true,
-        "hourFormat": "12"
+        "showDate": false
       }
     }
   ]
@@ -332,7 +331,7 @@ Keep the package installed but disable both parts:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.4.0",
       "options": {
         "enabled": false,
         "server": { "enabled": false }
@@ -346,16 +345,15 @@ In the TUI, `/timestamp` toggles visible timestamps immediately, and `/timestamp
 
 ## What the model sees
 
-The server part attaches hidden metadata to user messages before each model call. Nothing is added to the visible transcript.
+The server part attaches hidden minimal tags to user messages before each model call. Nothing is added to the visible transcript.
 
-- **Send time and gap.** A hidden suffix is attached to the user message:
-  `<time>2026-06-15 09:30:00 +00:00; since prev finish 2m</time>`.
-  The timestamp includes the local UTC offset. The gap is measured from the previous assistant finish notice when one is available.
-- **Queue wait.** When delivery happens at least five seconds after the send time, a second hidden tag records it:
-  `<got>09:30:12 +12s</got>`.
-  Short waits add no tag.
-- **Finish notice.** After a root-session turn finishes, the plugin queues a hidden `<end>YYYY-MM-DD HH:MM:SS ±HH:MM</end>` notice. It is not a new user turn and is used to calculate the next send gap.
-- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Each new user message resets the baseline, so the elapsed time and next checkpoint are measured from the latest message. When the turn ends, active monitoring and the checkpoint timer stop until the next turn. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint includes the local time and elapsed time. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended as optional reinforcement. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
+- **Local clock.** A hidden suffix is attached to each user message:
+  `<t>09:30</t>`.
+  The date and UTC offset are added only when the day or offset changes, for example `<t>2026-06-16 00:02 +00:00</t>`.
+- **Queue delay.** When delivery happens at least five seconds after the send time, a compact tag records only the delay:
+  `<got>+12s</got>`.
+  It tells the assistant the message may refer to stale work. Short waits add no tag.
+- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Each new user message resets the baseline, so the elapsed time and next checkpoint are measured from the latest message. When the turn ends, active monitoring and the checkpoint timer stop until the next turn. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint is a compact hidden tag such as `<checkpoint>5m</checkpoint>`. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended after the tag as optional reinforcement. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
 - **Scope.** Only root sessions are tracked. Subagent sessions are left alone.
 
 The checkpoint text is a hidden prompt to the assistant, not a visible UI notification. If a model or client ignores hidden synthetic messages, only the visible TUI timestamps remain.
@@ -365,10 +363,11 @@ The checkpoint text is a hidden prompt to the assistant, not a visible UI notifi
 The TUI part is a modified fork of
 [`opencode-message-timestamps`](https://github.com/alextanase24/opencode-message-timestamps).
 
-- **User messages:** a simple `HH:MM` clock appears right-aligned below the message.
-- **Assistant responses:** the completion time is appended to the footer after the model, elapsed time, and tokens-per-second metadata, for example:
-  `Build · model · Mon, Jun 15, 09:30 · elapsed · tok/s`.
-  The stamp is only added when the response has a completion time; streaming and interrupted responses get no stamp.
+- **User messages:** a simple 24-hour `HH:MM` clock appears right-aligned below the message.
+- **Assistant text messages:** every assistant message with text, including the final one, gets a right-aligned `HH:MM` stamp below its text. Thought and command-only rows are not stamped.
+- **Assistant footer:** the footer keeps a date-only stamp after the model, elapsed time, and tokens-per-second metadata, for example:
+  `Build · model · Mon, Jun 15 · elapsed · tok/s`.
+  It appears only when the response has a completion time.
 - **Local time:** timezone and locale come from the system through `Intl`.
 
 ### TUI commands and settings
@@ -392,7 +391,7 @@ Settings are stored in `message-timestamps.json` next to `cli.json` (normally `~
 }
 ```
 
-The user message clock is intentionally always a simple 24-hour `HH:MM` below the message. The assistant footer uses the date and clock settings. Invalid or missing settings fall back to the defaults.
+User message clocks and assistant message clocks are always a simple 24-hour `HH:MM`; `showDate` controls the date-only assistant footer. Invalid or missing settings fall back to the defaults.
 
 ## Development
 
