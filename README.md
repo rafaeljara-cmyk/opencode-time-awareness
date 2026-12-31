@@ -98,7 +98,7 @@ Common examples:
 | `showSessionPanel` | `false` | Show the optional session timeline panel. |
 | `hourFormat` | `24` | `locale`, `24`, or `12` for the assistant footer. |
 
-The footer always uses weekday, short month, and day, for example `Wed, Dec 30, 22:39`. The legacy `dateFormat` and `datePattern` keys are accepted for settings compatibility but do not change the footer in this fork.
+The footer always uses weekday, short month, and day, for example `Mon, Jun 15, 09:30`. The legacy `dateFormat` and `datePattern` keys are accepted for settings compatibility but do not change the footer in this fork.
 
 To turn all visible timestamps off, set `"enabled": false` or run `/timestamp` in the TUI. The settings dialog (`/timestamp-settings`) writes `message-timestamps.json`; when that file exists it takes precedence over plugin options. Delete the file or keep it absent to manage TUI settings only from `opencode.jsonc`.
 
@@ -119,7 +119,7 @@ With this rule in place, the default plugin setup is enough. No checkpoint promp
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1"]
 }
 ```
 
@@ -133,7 +133,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": {
           "checkpoints": {
@@ -153,7 +153,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": {
           "checkpoints": {
@@ -173,7 +173,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": {
           "checkpoints": {
@@ -193,7 +193,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": {
           "checkpoints": {
@@ -215,7 +215,7 @@ No options are needed. The model gets hidden send times, queue-wait tags, finish
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1"]
 }
 ```
 
@@ -227,7 +227,7 @@ Keep hidden time context for the model, but turn off visible timestamps and chec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "enabled": false,
         "server": { "checkpoints": { "enabled": false } }
@@ -245,7 +245,7 @@ Useful for long builds or audits where five-minute updates are too frequent:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": { "checkpoints": { "intervalMinutes": 10 } }
       }
@@ -262,7 +262,7 @@ Show local times in the TUI without adding hidden time tags or checkpoints to mo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": { "enabled": false }
       }
@@ -279,7 +279,7 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "enabled": false,
         "server": { "enabled": true }
@@ -297,7 +297,7 @@ By default `<got>` is only added when a message waits at least five seconds befo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "server": { "queueWaitSeconds": 2 }
       }
@@ -314,7 +314,7 @@ Use a 12-hour clock and seconds on the assistant footer:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "showSeconds": true,
         "hourFormat": "12"
@@ -332,7 +332,7 @@ Keep the package installed but disable both parts:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.0",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.3.1",
       "options": {
         "enabled": false,
         "server": { "enabled": false }
@@ -349,10 +349,10 @@ In the TUI, `/timestamp` toggles visible timestamps immediately, and `/timestamp
 The server part attaches hidden metadata to user messages before each model call. Nothing is added to the visible transcript.
 
 - **Send time and gap.** A hidden suffix is attached to the user message:
-  `<time>2026-12-30 23:47:46 -03:00; since prev finish 2m</time>`.
+  `<time>2026-06-15 09:30:00 +00:00; since prev finish 2m</time>`.
   The timestamp includes the local UTC offset. The gap is measured from the previous assistant finish notice when one is available.
 - **Queue wait.** When delivery happens at least five seconds after the send time, a second hidden tag records it:
-  `<got>23:47:58 +12s</got>`.
+  `<got>09:30:12 +12s</got>`.
   Short waits add no tag.
 - **Finish notice.** After a root-session turn finishes, the plugin queues a hidden `<end>YYYY-MM-DD HH:MM:SS ±HH:MM</end>` notice. It is not a new user turn and is used to calculate the next send gap.
 - **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint includes the local time and elapsed time. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended as optional reinforcement. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
@@ -367,7 +367,7 @@ The TUI part is a modified fork of
 
 - **User messages:** a simple `HH:MM` clock appears right-aligned below the message.
 - **Assistant responses:** the completion time is appended to the footer after the model, elapsed time, and tokens-per-second metadata, for example:
-  `Build · model · Wed, Dec 30, 22:39 · elapsed · tok/s`.
+  `Build · model · Mon, Jun 15, 09:30 · elapsed · tok/s`.
   The stamp is only added when the response has a completion time; streaming and interrupted responses get no stamp.
 - **Local time:** timezone and locale come from the system through `Intl`.
 
