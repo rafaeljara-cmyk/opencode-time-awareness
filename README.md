@@ -115,6 +115,8 @@ The primary pattern is a rule in the repository or global `AGENTS.md`. The plugi
 - The `<checkpoint>Nm</checkpoint>` tag gives the exact elapsed minutes since the user's latest message. Use `N` directly and never increment it from earlier checkpoint tags or status labels.
 ```
 
+For a complete copy-paste template covering `<t>` clocks, `<got>` queue delays, checkpoint elapsed-time rules, ETA pacing, after-midnight behavior, and the 5-hour session return ritual, see [`examples/AGENTS.md`](examples/AGENTS.md).
+
 With this rule in place, the default plugin setup is enough. No checkpoint prompt is needed:
 
 ```jsonc

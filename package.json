@@ -26,6 +26,7 @@
   },
   "files": [
     "src",
+    "examples",
     "tui/dist",
     "tui/LICENSE",
     "README.md",
