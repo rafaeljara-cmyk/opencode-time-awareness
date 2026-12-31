@@ -3,13 +3,44 @@ import { Plugin } from "@opencode/plugin"
 const CHECK_EVERY_MS = 15 * 1000
 const DEFAULT_CHECKPOINT_MINUTES = 5
 const DEFAULT_QUEUE_WAIT_SECONDS = 5
-const CLAIM_KEY = Symbol.for("time-awareness.checkpoint-claims")
-function checkpointClaimSet(): Set<string> {
-  const host = globalThis as Record<symbol, unknown>
-  if (!(host[CLAIM_KEY] instanceof Set)) host[CLAIM_KEY] = new Set<string>()
-  return host[CLAIM_KEY] as Set<string>
+const RUNTIME_KEY = Symbol.for("gridlery.time-awareness.checkpoint-runtime")
+const CHECKPOINT_SOURCES = new Set(["time-awareness", "gridlery.turn-checkpoint"])
+
+interface CheckpointState {
+  startedAt: number
+  lastNoticeAt: number
+  pendingInboxID?: string
 }
-const checkpointClaims = checkpointClaimSet()
+
+interface CheckpointRuntime {
+  timer: ReturnType<typeof setInterval> | null
+  active: Map<string, CheckpointState>
+  lastUserMessageAt: Map<string, number>
+  claims: Set<string>
+  sending: Set<string>
+  contexts: Map<object, any>
+  ctx: any | null
+  send: ((sessionID: string, activeCtx: any) => Promise<void>) | null
+}
+
+function checkpointRuntime(): CheckpointRuntime {
+  const host = globalThis as Record<symbol, unknown>
+  let runtime = host[RUNTIME_KEY] as CheckpointRuntime | undefined
+  if (!runtime) {
+    runtime = {
+      timer: null,
+      active: new Map(),
+      lastUserMessageAt: new Map(),
+      claims: new Set(),
+      sending: new Set(),
+      contexts: new Map(),
+      ctx: null,
+      send: null,
+    }
+    host[RUNTIME_KEY] = runtime
+  }
+  return runtime
+}
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0")
@@ -118,30 +149,35 @@ export default Plugin.define({
         ? Number(serverOptions.queueWaitSeconds ?? DEFAULT_QUEUE_WAIT_SECONDS) * 1000
         : 0
 
-    const active = new Map<
-      string,
-      { startedAt: number; lastNoticeAt: number; pendingInboxID?: string }
-    >()
-    const lastUserMessageAt = new Map<string, number>()
+    const runtime = checkpointRuntime()
+    const instance = {}
+    runtime.contexts.set(instance, ctx)
+    runtime.ctx = ctx
+    const active = runtime.active
+    const lastUserMessageAt = runtime.lastUserMessageAt
+    const checkpointClaims = runtime.claims
     const lastStampBySession = new Map<string, { day: string; offset: string }>()
-    let timer: ReturnType<typeof setInterval> | null = null
     const ensureTimer = () => {
-      if (!checkpointsEnabled || timer) return
-      timer = setInterval(() => {
-        for (const sessionID of active.keys()) void sendCheckpoint(sessionID)
+      if (!checkpointsEnabled || runtime.timer) return
+      runtime.timer = setInterval(() => {
+        const activeCtx = runtime.ctx
+        if (!activeCtx || !runtime.send) return
+        for (const sessionID of [...runtime.active.keys()]) {
+          void runtime.send(sessionID, activeCtx)
+        }
       }, CHECK_EVERY_MS)
     }
     const stopTimer = () => {
-      if (!timer) return
-      clearInterval(timer)
-      timer = null
+      if (!runtime.timer) return
+      clearInterval(runtime.timer)
+      runtime.timer = null
     }
 
-    const sendCheckpoint = async (sessionID: string) => {
+    const sendCheckpoint = async (sessionID: string, activeCtx: any) => {
       const state = active.get(sessionID)
       if (!state || state.pendingInboxID) return
       try {
-        const session = await ctx.session.get({ sessionID })
+        const session = await activeCtx.session.get({ sessionID })
         if (session.parentID) {
           active.delete(sessionID)
           return
@@ -157,33 +193,34 @@ export default Plugin.define({
       if (elapsed < checkpointMs || now - state.lastNoticeAt < checkpointMs) return
       const bucket = Math.floor(elapsed / checkpointMs)
       const claimKey = `${sessionID}:${startedAt}:${bucket}`
-      if (checkpointClaims.has(claimKey)) {
+      if (checkpointClaims.has(claimKey) || runtime.sending.has(claimKey)) {
         state.lastNoticeAt = now
         return
       }
+      runtime.sending.add(claimKey)
       try {
-        const messages = await ctx.session.context({ sessionID })
-        const alreadySent = messages.some(
-          (message: any) =>
-            message?.metadata?.source === "time-awareness" &&
-            Number(message?.metadata?.startedAt) === startedAt &&
-            Number(message?.metadata?.bucket) === bucket,
-        )
-        if (alreadySent) {
-          checkpointClaims.add(claimKey)
-          state.lastNoticeAt = now
-          return
+        try {
+          const messages = await activeCtx.session.context({ sessionID })
+          const alreadySent = messages.some(
+            (message: any) =>
+              CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
+              Number(message?.metadata?.bucket) === bucket &&
+              Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000,
+          )
+          if (alreadySent) {
+            checkpointClaims.add(claimKey)
+            state.lastNoticeAt = now
+            return
+          }
+        } catch {
+          // If history cannot be read, continue with the in-memory claim.
         }
-      } catch {
-        // If history cannot be read, continue with the in-memory claim.
-      }
-      checkpointClaims.add(claimKey)
-      const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
-      const minutes = Math.max(1, bucket) * checkpointMinutes
-      const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
-      const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
-      try {
-        const inbox = await ctx.session.synthetic({
+        checkpointClaims.add(claimKey)
+        const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
+        const minutes = Math.max(1, bucket) * checkpointMinutes
+        const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
+        const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
+        const inbox = await activeCtx.session.synthetic({
           sessionID,
           text,
           delivery: "steer",
@@ -200,8 +237,11 @@ export default Plugin.define({
       } catch {
         checkpointClaims.delete(claimKey)
         state.lastNoticeAt = now
+      } finally {
+        runtime.sending.delete(claimKey)
       }
     }
+    runtime.send = (sessionID, activeCtx) => sendCheckpoint(sessionID, activeCtx)
 
     const registration = await ctx.session.hook("prompt", async (event) => {
       try {
@@ -354,11 +394,22 @@ export default Plugin.define({
     })()
 
     return async () => {
-      stopTimer()
       controller.abort()
       await eventLoop
       await registration.dispose()
       if (contextRegistration) await contextRegistration.dispose()
+      runtime.contexts.delete(instance)
+      if (runtime.ctx === ctx) {
+        runtime.ctx = [...runtime.contexts.values()].at(-1) ?? null
+      }
+      if (runtime.contexts.size === 0) {
+        stopTimer()
+        runtime.active.clear()
+        runtime.lastUserMessageAt.clear()
+        runtime.claims.clear()
+        runtime.sending.clear()
+        runtime.send = null
+      }
     }
   },
 })
