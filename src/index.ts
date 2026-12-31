@@ -3,8 +3,10 @@ import {
   dueLocalTimeOccurrence,
   dueTurnElapsed,
   formatEventText,
+  inLocalClockWindow,
   localDayKey as eventDayKey,
   normalizeEvents,
+  shiftedDayKey,
   shouldFireSessionReturn,
   type LocalTimeEvent,
   type TimeEvent,
@@ -28,6 +30,7 @@ interface CheckpointRuntime {
   active: Map<string, CheckpointState>
   lastUserMessageAt: Map<string, number>
   lastPromptAt: Map<string, number>
+  lastAssistantResponseAt: Map<string, number>
   claims: Set<string>
   sending: Set<string>
   eventClaims: Set<string>
@@ -46,6 +49,7 @@ function checkpointRuntime(): CheckpointRuntime {
       active: new Map(),
       lastUserMessageAt: new Map(),
       lastPromptAt: new Map(),
+      lastAssistantResponseAt: new Map(),
       claims: new Set(),
       sending: new Set(),
       eventClaims: new Set(),
@@ -57,6 +61,7 @@ function checkpointRuntime(): CheckpointRuntime {
     host[RUNTIME_KEY] = runtime
   }
   if (!runtime.lastPromptAt) runtime.lastPromptAt = new Map()
+  if (!runtime.lastAssistantResponseAt) runtime.lastAssistantResponseAt = new Map()
   if (!runtime.eventClaims) runtime.eventClaims = new Set()
   if (!runtime.eventSending) runtime.eventSending = new Set()
   return runtime
@@ -165,11 +170,14 @@ export default Plugin.define({
     const activeTurnEvents = enabledEvents.filter(
       (entry): entry is TurnElapsedEvent => entry.type === "turnElapsed",
     )
-    const promptEventDefs = enabledEvents.filter(
-      (entry) =>
-        entry.type === "sessionReturn" ||
-        (entry.type === "localTime" && entry.onPrompt),
-    )
+    const promptEventDefs = enabledEvents
+      .filter(
+        (entry) =>
+          entry.type === "sessionReturn" ||
+          entry.type === "newDay" ||
+          (entry.type === "localTime" && entry.onPrompt),
+      )
+      .sort((a, b) => Number(b.type === "newDay") - Number(a.type === "newDay"))
     const eventsEnabled = enabledEvents.length > 0
     const trackActive =
       checkpointsEnabled || activeTimeEvents.length > 0 || activeTurnEvents.length > 0
@@ -193,6 +201,7 @@ export default Plugin.define({
     const active = runtime.active
     const lastUserMessageAt = runtime.lastUserMessageAt
     const lastPromptAtMemory = runtime.lastPromptAt
+    const lastAssistantResponseAt = runtime.lastAssistantResponseAt
     const checkpointClaims = runtime.claims
     const eventClaims = runtime.eventClaims
     const eventSending = runtime.eventSending
@@ -441,6 +450,32 @@ export default Plugin.define({
       }
     }
 
+    const latestHistoryAssistantAt = async (sessionID: string): Promise<number> => {
+      try {
+        const messages = await ctx.session.context({ sessionID })
+        if (!Array.isArray(messages)) return 0
+        let latest = 0
+        for (const message of messages) {
+          if (message?.role !== "assistant") continue
+          const candidates = [
+            message?.metadata?.timeAwarenessResponseAt,
+            message?.time?.completed,
+            message?.time?.created,
+            message?.completedAt,
+            message?.createdAt,
+            message?.created,
+          ]
+          for (const candidate of candidates) {
+            const value = Number(candidate)
+            if (Number.isFinite(value) && value > latest) latest = value
+          }
+        }
+        return latest
+      } catch {
+        return 0
+      }
+    }
+
     const registration = await ctx.session.hook("prompt", async (event) => {
       try {
         const session = await ctx.session.get({ sessionID: event.sessionID })
@@ -478,8 +513,11 @@ export default Plugin.define({
         }
         if (eventsEnabled) {
           const hasReturnEvents = promptEventDefs.some((entry) => entry.type === "sessionReturn")
+          const hasNewDayEvents = promptEventDefs.some((entry) => entry.type === "newDay")
+          const needsPromptHistory = hasReturnEvents || hasNewDayEvents
           let previousPromptAt = lastPromptAtMemory.get(event.sessionID) ?? 0
-          if (hasReturnEvents) {
+          let previousAssistantAt = lastAssistantResponseAt.get(event.sessionID) ?? 0
+          if (needsPromptHistory) {
             try {
               const stored: any = await ctx.storage.get(
                 `time-awareness:lastPrompt:${event.sessionID}`,
@@ -490,11 +528,36 @@ export default Plugin.define({
             } catch {
               // Fall back to the in-memory prompt timestamp and session history.
             }
+            try {
+              const globalStored: any = await ctx.storage.get("time-awareness:lastPromptGlobal")
+              if (globalStored && Number.isFinite(Number(globalStored.at))) {
+                previousPromptAt = Math.max(previousPromptAt, Number(globalStored.at))
+              }
+            } catch {
+              // Global history is best-effort.
+            }
             previousPromptAt = Math.max(
               previousPromptAt,
               await latestHistoryPromptAt(event.sessionID),
             )
           }
+          if (hasReturnEvents) {
+            try {
+              const stored: any = await ctx.storage.get(
+                `time-awareness:lastAssistantResponse:${event.sessionID}`,
+              )
+              if (stored && Number.isFinite(Number(stored.at))) {
+                previousAssistantAt = Math.max(previousAssistantAt, Number(stored.at))
+              }
+            } catch {
+              // Fall back to runtime and session history.
+            }
+            previousAssistantAt = Math.max(
+              previousAssistantAt,
+              await latestHistoryAssistantAt(event.sessionID),
+            )
+          }
+          let newDayTriggered = false
           for (const def of promptEventDefs) {
             if (def.type === "localTime") {
               const occurrence = dueLocalTimeOccurrence(def, nowDate)
@@ -502,7 +565,27 @@ export default Plugin.define({
               if (await eventAlreadyClaimed(ctx, def, event.sessionID, occurrence.key)) continue
               await markEventClaim(ctx, def, event.sessionID, occurrence.key)
               addPendingEvent(def)
+            } else if (def.type === "newDay") {
+              if (!inLocalClockWindow(nowDate, def.fromMinutes, def.toMinutes)) continue
+              const dayKey = shiftedDayKey(nowDate, def.fromMinutes)
+              const previousDayKey = previousPromptAt
+                ? shiftedDayKey(new Date(previousPromptAt), def.fromMinutes)
+                : ""
+              if (previousDayKey === dayKey) continue
+              const occurrenceKey = `day:${dayKey}`
+              if (
+                def.oncePerDay &&
+                (await eventAlreadyClaimed(ctx, def, event.sessionID, occurrenceKey))
+              ) {
+                continue
+              }
+              if (def.oncePerDay) {
+                await markEventClaim(ctx, def, event.sessionID, occurrenceKey)
+              }
+              addPendingEvent(def)
+              newDayTriggered = true
             } else {
+              if (newDayTriggered) continue
               const dayKey = eventDayKey(nowDate)
               const occurrenceKey = `day:${dayKey}`
               if (
@@ -511,14 +594,23 @@ export default Plugin.define({
               ) {
                 continue
               }
-              if (!shouldFireSessionReturn(def, nowDate, previousPromptAt)) continue
+              if (
+                !shouldFireSessionReturn(
+                  def,
+                  nowDate,
+                  previousPromptAt,
+                  previousAssistantAt,
+                )
+              ) {
+                continue
+              }
               if (def.oncePerDay) {
                 await markEventClaim(ctx, def, event.sessionID, occurrenceKey)
               }
               addPendingEvent(def)
             }
           }
-          if (hasReturnEvents) {
+          if (needsPromptHistory) {
             lastPromptAtMemory.set(event.sessionID, now)
             try {
               await ctx.storage.set(`time-awareness:lastPrompt:${event.sessionID}`, {
@@ -526,6 +618,11 @@ export default Plugin.define({
               })
             } catch {
               // Keep the in-memory prompt timestamp.
+            }
+            try {
+              await ctx.storage.set("time-awareness:lastPromptGlobal", { at: now })
+            } catch {
+              // Global history is best-effort.
             }
           }
           if (pendingEvents.length > 0) {
@@ -680,8 +777,18 @@ export default Plugin.define({
               active.set(sessionID, { startedAt: now, lastNoticeAt: now })
               ensureTimer()
             }
-          } else if (trackActive) {
-            stopSession(sessionID)
+          } else {
+            const now = Date.now()
+            lastAssistantResponseAt.set(sessionID, now)
+            try {
+              await ctx.storage.set(
+                `time-awareness:lastAssistantResponse:${sessionID}`,
+                { at: now },
+              )
+            } catch {
+              // Keep the in-memory response timestamp when storage is unavailable.
+            }
+            if (trackActive) stopSession(sessionID)
           }
         }
       } catch {
@@ -703,6 +810,7 @@ export default Plugin.define({
         runtime.active.clear()
         runtime.lastUserMessageAt.clear()
         runtime.lastPromptAt.clear()
+        runtime.lastAssistantResponseAt.clear()
         runtime.claims.clear()
         runtime.sending.clear()
         runtime.eventClaims.clear()

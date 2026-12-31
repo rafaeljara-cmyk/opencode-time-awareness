@@ -119,6 +119,34 @@ test("sessionReturn fires for new sessions and long gaps inside the local window
   const previous = at(8, 0).getTime()
   assert.equal(shouldFireSessionReturn(greeting, at(13, 0), previous), false)
   assert.equal(shouldFireSessionReturn(greeting, new Date(at(13, 0).getTime() + 1), previous), true)
+
+  const [assistantGap] = normalizeEvents([
+    {
+      name: "welcome-back",
+      type: "sessionReturn",
+      since: "assistant",
+      afterMinutes: 60,
+      newSession: false,
+      oncePerDay: false,
+      from: "00:00",
+      to: "24:00",
+    },
+  ])
+  assert.equal(assistantGap.type, "sessionReturn")
+  if (assistantGap.type === "sessionReturn") {
+    assert.equal(assistantGap.since, "assistant")
+    assert.equal(assistantGap.oncePerDay, false)
+    const previousUser = at(8, 0).getTime()
+    const assistantReply = at(9, 0).getTime()
+    assert.equal(
+      shouldFireSessionReturn(assistantGap, at(9, 50), previousUser, assistantReply),
+      false,
+    )
+    assert.equal(
+      shouldFireSessionReturn(assistantGap, at(10, 1), previousUser, assistantReply),
+      true,
+    )
+  }
 })
 
 test("localDayKey uses the local calendar date", () => {
@@ -199,4 +227,17 @@ test("event time ranges block triggers outside from/to", () => {
   )
   const morningStart = new Date(2026, 0, 16, 5, 50).getTime()
   assert.equal(dueTurnElapsed(wrapped, new Date(2026, 0, 16, 6, 31), morningStart), null)
+})
+
+test("newDay defaults to a 05:00 cutoff in global scope and uses shifted day keys", async () => {
+  const [day] = normalizeEvents([{ name: "greeting", type: "newDay" }])
+  assert.equal(day.type, "newDay")
+  assert.equal(day.from, "05:00")
+  assert.equal(day.to, "24:00")
+  assert.equal(day.scope, "global")
+  const { shiftedDayKey } = await import("../src/events.ts")
+  const cutoff = 5 * 60
+  assert.equal(shiftedDayKey(new Date(2026, 0, 15, 4, 59), cutoff), "2026-01-14")
+  assert.equal(shiftedDayKey(new Date(2026, 0, 15, 5, 0), cutoff), "2026-01-15")
+  assert.equal(shiftedDayKey(new Date(2026, 0, 15, 19, 0), cutoff), "2026-01-15")
 })

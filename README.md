@@ -97,7 +97,7 @@ Common fields:
 | Field | Default | Effect |
 | --- | --- | --- |
 | `name` | required | Event identifier. Must match `[A-Za-z0-9][A-Za-z0-9._-]*`. The hidden tag is `<event>name</event>`. |
-| `type` | required | `localTime`, `sessionReturn`, or `turnElapsed`. |
+| `type` | required | `localTime`, `sessionReturn`, `newDay`, or `turnElapsed`. |
 | `enabled` | `true` | Turn this event on or off. |
 | `prompt` | `(empty)` | Optional instruction appended after the event tag. |
 | `oncePerDay` | `true` | Fire at most once per local calendar day. For `localTime` the daily occurrence claim always applies. |
@@ -118,8 +118,19 @@ Common fields:
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `afterMinutes` | `300` | Minimum gap since the previous user message in the same session. Triggers when the gap is greater than this value. |
+| `afterMinutes` | `300` | Minimum gap since the reference point. Triggers when the gap is greater than this value. |
 | `newSession` | `true` | Trigger on the first user message of a new session. |
+| `since` | `assistant` | Measure the gap from the assistant's last response (`assistant`) or the previous user message (`user`). Assistant timing avoids false returns when a long response creates a large gap between user messages. |
+
+`newDay` fields:
+
+`newDay` fires on the first user message after a configurable daily cutoff, so a message at 02:00 and a message at 05:30 count as different days. It is once per local day globally by default and uses `from` as the day cutoff.
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `from` | `05:00` | Local day cutoff and window start, inclusive. |
+| `to` | `24:00` | Local window end, exclusive. |
+| `scope` | `global` | Scope for the daily claim. |
 
 `turnElapsed` fields:
 
@@ -151,13 +162,23 @@ Example: a daily midnight event while a turn is active plus a once-per-day greet
             },
             {
               "name": "greeting",
-              "type": "sessionReturn",
-              "afterMinutes": 300,
-              "newSession": true,
-              "from": "07:00",
+              "type": "newDay",
+              "from": "05:00",
               "to": "24:00",
               "oncePerDay": true,
-              "prompt": "This is a new session or a return after more than five hours. Use the return ritual from AGENTS.md."
+              "scope": "global",
+              "prompt": "A new local day has started after 05:00. Use the return ritual from AGENTS.md: greet by local time of day, mention the current local weather and forecast, ask how the owner is doing, and recap the previous active day's work."
+            },
+            {
+              "name": "welcome-back",
+              "type": "sessionReturn",
+              "since": "assistant",
+              "afterMinutes": 60,
+              "newSession": false,
+              "from": "05:00",
+              "to": "24:00",
+              "oncePerDay": false,
+              "prompt": "The owner was away from the keyboard for over an hour. Welcome them back briefly and continue from where you left off."
             },
             {
               "name": "long-turn",
@@ -181,7 +202,9 @@ Every event type accepts `from`/`to` clock bounds and never fires outside them. 
 
 With `onPrompt` left at its default `false`, the midnight event fires only once at the scheduled time while a turn is active. It does not attach to messages sent later that night. To catch a prompt inside an overnight window instead, set `windowMinutes` and `onPrompt: true`. The once-per-day claim prevents a second trigger in the same local day for the same session. Use `"scope": "global"` if you want one claim shared across sessions.
 
-`sessionReturn` attaches its event to the qualifying user-message context. A new session or a gap longer than `afterMinutes` inside the local window triggers it once per day. Set `oncePerDay: false` if you want every qualifying return to trigger it.
+`sessionReturn` attaches its event to the qualifying user-message context. A new session or a gap longer than `afterMinutes` inside the local window triggers it once per day. `since` defaults to `assistant`, so a long assistant turn does not look like the owner was away; use `since: "user"` only if you want the gap between user messages. Set `oncePerDay: false` if you want every qualifying return to trigger it. When a `newDay` greeting fires on the same message, `sessionReturn` events are skipped to avoid duplicate greetings.
+
+`newDay` attaches its event to the first user message of a new shifted local day after its `from` cutoff. Use it for a daily greeting that should only fire once per day, not on every new session or after every elapsed gap.
 
 `turnElapsed` sends a hidden synthetic event while work is active. It fires once per turn by default, then stamps the event so a timer tick or plugin reload cannot duplicate it. Set `oncePerTurn: false` to repeat every `afterMinutes` within the same turn.
 

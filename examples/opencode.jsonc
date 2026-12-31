@@ -18,13 +18,23 @@
             },
             {
               "name": "greeting",
-              "type": "sessionReturn",
-              "afterMinutes": 300,
-              "newSession": true,
-              "from": "07:00",
+              "type": "newDay",
+              "from": "05:00",
               "to": "24:00",
               "oncePerDay": true,
-              "prompt": "This is a new session or a return after more than five hours. Use the return ritual from AGENTS.md."
+              "scope": "global",
+              "prompt": "A new local day has started after 05:00. Use the return ritual from AGENTS.md: greet by local time of day, mention the current local weather and forecast, ask how the owner is doing, and recap the previous active day's work."
+            },
+            {
+              "name": "welcome-back",
+              "type": "sessionReturn",
+              "since": "assistant",
+              "afterMinutes": 60,
+              "newSession": false,
+              "from": "05:00",
+              "to": "24:00",
+              "oncePerDay": false,
+              "prompt": "The owner was away from the keyboard for over an hour. Welcome them back briefly and continue from where you left off."
             },
             {
               "name": "long-turn",

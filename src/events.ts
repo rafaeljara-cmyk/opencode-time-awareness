@@ -1,4 +1,4 @@
-export type EventType = "localTime" | "sessionReturn" | "turnElapsed"
+export type EventType = "localTime" | "sessionReturn" | "newDay" | "turnElapsed"
 
 export interface BaseTimeEvent {
   name: string
@@ -26,6 +26,11 @@ export interface SessionReturnEvent extends BaseTimeEvent {
   type: "sessionReturn"
   afterMinutes: number
   newSession: boolean
+  since: "user" | "assistant"
+}
+
+export interface NewDayEvent extends BaseTimeEvent {
+  type: "newDay"
 }
 
 export interface TurnElapsedEvent extends BaseTimeEvent {
@@ -34,7 +39,7 @@ export interface TurnElapsedEvent extends BaseTimeEvent {
   oncePerTurn: boolean
 }
 
-export type TimeEvent = LocalTimeEvent | SessionReturnEvent | TurnElapsedEvent
+export type TimeEvent = LocalTimeEvent | SessionReturnEvent | NewDayEvent | TurnElapsedEvent
 
 function pad2(value: number): string {
   return String(value).padStart(2, "0")
@@ -62,6 +67,10 @@ export function formatLocalMinutes(minutes: number): string {
 
 export function localDayKey(now: Date): string {
   return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+}
+
+export function shiftedDayKey(now: Date, cutoffMinutes: number): string {
+  return localDayKey(new Date(now.getTime() - cutoffMinutes * 60 * 1000))
 }
 
 export function localClockMinutes(now: Date): number {
@@ -110,11 +119,25 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
     const name = normalizeName(item.name)
     if (!name || seen.has(name)) continue
     const type = item.type
-    if (type !== "localTime" && type !== "sessionReturn" && type !== "turnElapsed") continue
+    if (
+      type !== "localTime" &&
+      type !== "sessionReturn" &&
+      type !== "newDay" &&
+      type !== "turnElapsed"
+    ) {
+      continue
+    }
     const enabled = item.enabled !== false
     const prompt = typeof item.prompt === "string" ? item.prompt.trim() : ""
     const oncePerDay = item.oncePerDay !== false
-    const scope = item.scope === "global" ? "global" : "session"
+    const scope =
+      type === "newDay"
+        ? item.scope === "session"
+          ? "session"
+          : "global"
+        : item.scope === "global"
+          ? "global"
+          : "session"
     if (type === "localTime") {
       const atMinutes = parseLocalTime(item.at)
       if (atMinutes === null) continue
@@ -157,6 +180,20 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
         ...range,
         afterMinutes,
         newSession: item.newSession !== false,
+        since: item.since === "user" ? "user" : "assistant",
+      })
+    } else if (type === "newDay") {
+      const range = parseRange(item, "05:00", "24:00")
+      if (!range) continue
+      seen.add(name)
+      events.push({
+        name,
+        type,
+        enabled,
+        prompt,
+        oncePerDay,
+        scope,
+        ...range,
       })
     } else {
       const requestedElapsed = Number(item.afterMinutes ?? 60)
@@ -220,10 +257,17 @@ export function shouldFireSessionReturn(
   event: SessionReturnEvent,
   now: Date,
   previousPromptAt: number,
+  lastAssistantResponseAt = 0,
 ): boolean {
   if (!inLocalClockWindow(now, event.fromMinutes, event.toMinutes)) return false
   if (!previousPromptAt) return event.newSession
-  return now.getTime() - previousPromptAt > event.afterMinutes * 60 * 1000
+  const referenceAt =
+    event.since === "user"
+      ? previousPromptAt
+      : lastAssistantResponseAt > 0
+        ? lastAssistantResponseAt
+        : previousPromptAt
+  return now.getTime() - referenceAt > event.afterMinutes * 60 * 1000
 }
 
 export interface TurnElapsedOccurrence {
