@@ -120,6 +120,19 @@ export default Plugin.define({
       { startedAt: number; lastNoticeAt: number; pendingInboxID?: string }
     >()
     const lastUserMessageAt = new Map<string, number>()
+    const finishClaimed = new Set<string>()
+    let timer: ReturnType<typeof setInterval> | null = null
+    const ensureTimer = () => {
+      if (!checkpointsEnabled || timer) return
+      timer = setInterval(() => {
+        for (const sessionID of active.keys()) void sendCheckpoint(sessionID)
+      }, CHECK_EVERY_MS)
+    }
+    const stopTimer = () => {
+      if (!timer) return
+      clearInterval(timer)
+      timer = null
+    }
 
     const sendCheckpoint = async (sessionID: string) => {
       const state = active.get(sessionID)
@@ -195,6 +208,8 @@ export default Plugin.define({
         if (checkpointsEnabled) {
           lastUserMessageAt.set(event.sessionID, now)
           active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
+          finishClaimed.delete(event.sessionID)
+          ensureTimer()
           for (const key of checkpointClaims) {
             if (key.startsWith(`${event.sessionID}:`)) checkpointClaims.delete(key)
           }
@@ -282,7 +297,17 @@ export default Plugin.define({
         })
       : null
 
-    const finishClaimed = new Set<string>()
+    const stopSession = (sessionID: string) => {
+      active.delete(sessionID)
+      lastUserMessageAt.delete(sessionID)
+      for (const key of checkpointClaims) {
+        if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
+      }
+      if (active.size === 0) {
+        stopTimer()
+        deliveryCache.clear()
+      }
+    }
     const isOwnSession = (session: any) =>
       !session?.parentID &&
       (!ctx.location?.directory || session?.location?.directory === ctx.location.directory)
@@ -297,6 +322,7 @@ export default Plugin.define({
             "session.execution.failed",
             "session.execution.interrupted",
             "session.idle",
+            "session.inbox.enqueued",
             "session.inbox.delivered",
           ],
           signal: controller.signal,
@@ -304,7 +330,23 @@ export default Plugin.define({
           const data = event.data as any
           const sessionID = String(data?.sessionID ?? "")
           if (!sessionID) continue
-          if (event.type === "session.inbox.delivered") {
+          if (event.type === "session.inbox.enqueued") {
+            if (!checkpointsEnabled || data?.item?.type !== "user") continue
+            try {
+              const session = await ctx.session.get({ sessionID })
+              if (session.parentID) continue
+            } catch {
+              continue
+            }
+            const now = Date.now()
+            lastUserMessageAt.set(sessionID, now)
+            active.set(sessionID, { startedAt: now, lastNoticeAt: now })
+            finishClaimed.delete(sessionID)
+            ensureTimer()
+            for (const key of checkpointClaims) {
+              if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
+            }
+          } else if (event.type === "session.inbox.delivered") {
             if (!checkpointsEnabled) continue
             const state = active.get(sessionID)
             if (!state) continue
@@ -318,9 +360,10 @@ export default Plugin.define({
             if (checkpointsEnabled && !active.has(sessionID)) {
               const now = Date.now()
               active.set(sessionID, { startedAt: now, lastNoticeAt: now })
+              ensureTimer()
             }
           } else if (event.type === "session.execution.succeeded") {
-            if (checkpointsEnabled) active.delete(sessionID)
+            if (checkpointsEnabled) stopSession(sessionID)
             if (!contextEnabled || finishClaimed.has(sessionID)) continue
             try {
               const session = await ctx.session.get({ sessionID })
@@ -340,7 +383,7 @@ export default Plugin.define({
               // Leave the completed turn alone if the finish notice cannot be queued.
             }
           } else if (checkpointsEnabled) {
-            active.delete(sessionID)
+            stopSession(sessionID)
           }
         }
       } catch {
@@ -348,14 +391,8 @@ export default Plugin.define({
       }
     })()
 
-    const timer = checkpointsEnabled
-      ? setInterval(() => {
-          for (const sessionID of active.keys()) void sendCheckpoint(sessionID)
-        }, CHECK_EVERY_MS)
-      : null
-
     return async () => {
-      if (timer) clearInterval(timer)
+      stopTimer()
       controller.abort()
       await eventLoop
       await registration.dispose()
