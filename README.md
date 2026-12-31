@@ -52,8 +52,6 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
         "showDate": true,
         "showSeconds": false,
         "showSessionPanel": false,
-        "dateFormat": "custom",
-        "datePattern": "MMM DD",
         "hourFormat": "24"
       }
     }
@@ -97,11 +95,148 @@ Common examples:
 | `showDate` | `true` | Include the weekday and date in the assistant footer timestamp. |
 | `showSeconds` | `false` | Include seconds in the assistant footer timestamp. |
 | `showSessionPanel` | `false` | Show the optional session timeline panel. |
-| `dateFormat` | `custom` | `locale`, `dmy`, `mdy`, `ymd`, or `custom`. |
-| `datePattern` | `MMM DD` | Date tokens for `custom`, for example `YYYY-MM-DD`. |
 | `hourFormat` | `24` | `locale`, `24`, or `12` for the assistant footer. |
 
+The footer always uses weekday, short month, and day, for example `Wed, Dec 30, 22:39`. The legacy `dateFormat` and `datePattern` keys are accepted for settings compatibility but do not change the footer in this fork.
+
 To turn all visible timestamps off, set `"enabled": false` or run `/timestamp` in the TUI. The settings dialog (`/timestamp-settings`) writes `message-timestamps.json`; when that file exists it takes precedence over plugin options. Delete the file or keep it absent to manage TUI settings only from `opencode.jsonc`.
+
+## Usage examples
+
+### Default setup: time-aware sessions
+
+No options are needed. The model gets hidden send times, queue-wait tags, finish gaps, and checkpoints every five minutes. You see `HH:MM` below each user message and a weekday/date/time stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
+
+```jsonc
+{
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1"]
+}
+```
+
+### Quiet long-running work
+
+Keep hidden time context for the model, but turn off visible timestamps and checkpoints so the transcript stays quiet:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "enabled": false,
+        "server": { "checkpoints": { "enabled": false } }
+      }
+    }
+  ]
+}
+```
+
+### Checkpoints every 10 minutes
+
+Useful for long builds or audits where five-minute updates are too frequent:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "server": { "checkpoints": { "intervalMinutes": 10 } }
+      }
+    }
+  ]
+}
+```
+
+### Visible timestamps only
+
+Show local times in the TUI without adding hidden time tags or checkpoints to model context:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "server": { "enabled": false }
+      }
+    }
+  ]
+}
+```
+
+### Hidden time context only
+
+Keep the model aware of time and checkpoints, but hide all visible TUI timestamps:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "enabled": false,
+        "server": { "enabled": true }
+      }
+    }
+  ]
+}
+```
+
+### Queue-wait visibility
+
+By default `<got>` is only added when a message waits at least five seconds before delivery. Lower the threshold on slow or busy servers, or set it to `0` to remove queue-wait tags entirely:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "server": { "queueWaitSeconds": 2 }
+      }
+    }
+  ]
+}
+```
+
+### 12-hour footer with seconds
+
+Use a 12-hour clock and seconds on the assistant footer:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "showSeconds": true,
+        "hourFormat": "12"
+      }
+    }
+  ]
+}
+```
+
+### Turn everything off without uninstalling
+
+Keep the package installed but disable both parts:
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.2.1",
+      "options": {
+        "enabled": false,
+        "server": { "enabled": false }
+      }
+    }
+  ]
+}
+```
+
+In the TUI, `/timestamp` toggles visible timestamps immediately, and `/timestamp-settings` edits the TUI options interactively. Those write `message-timestamps.json`, which overrides the TUI keys in `opencode.jsonc` until you delete it.
 
 ## What the model sees
 

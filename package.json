@@ -1,6 +1,6 @@
 {
   "name": "opencode-time-awareness",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "OpenCode plugin for visible message timestamps, hidden time context, queue-wait awareness, and elapsed-time checkpoints.",
   "type": "module",
   "license": "MIT",
