@@ -111,8 +111,8 @@ The primary pattern is a rule in the repository or global `AGENTS.md`. The plugi
 ```md
 ## Time awareness
 
-- When a time checkpoint arrives after 5 or more minutes of active work, give the user a brief inline status update: what is done, what is running, and what comes next.
-- If the user has been waiting, say how much time has passed since their last message.
+- When a time checkpoint arrives, give the user a brief inline status update: what is done, what is running, and what comes next.
+- The `<checkpoint>Nm</checkpoint>` tag gives the exact elapsed minutes since the user's latest message. Use `N` directly and never increment it from earlier checkpoint tags or status labels.
 ```
 
 With this rule in place, the default plugin setup is enough. No checkpoint prompt is needed:
@@ -211,7 +211,7 @@ The checkpoint itself is hidden. The model decides whether to respond with visib
 
 ### Default setup: time-aware sessions
 
-No options are needed. The model gets hidden `<t>HH:MM</t>` clocks, compact queue-delay tags when delivery waits, and hidden checkpoints every five minutes such as `<checkpoint>5m</checkpoint>`. You see `HH:MM` below user messages and assistant text messages, plus a date-only stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
+No options are needed. The model gets hidden `<t>HH:MM</t>` clocks, compact queue-delay tags when delivery waits, and hidden checkpoints every five minutes carrying the exact elapsed minutes, starting with `<checkpoint>5m</checkpoint>`, then `<checkpoint>10m</checkpoint>` and so on. You see `HH:MM` below user messages and assistant text messages, plus a date-only stamp on completed assistant footers. This is the right setup for normal coding and long agent runs.
 
 ```jsonc
 {
@@ -353,7 +353,7 @@ The server part attaches hidden minimal tags to user messages before each model 
 - **Queue delay.** When delivery happens at least five seconds after the send time, a compact tag records only the delay:
   `<got>+12s</got>`.
   It tells the assistant the message may refer to stale work. Short waits add no tag.
-- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Each new user message resets the baseline, so the elapsed time and next checkpoint are measured from the latest message. When the turn ends, active monitoring and the checkpoint timer stop until the next turn. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint is a compact hidden tag such as `<checkpoint>5m</checkpoint>`. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended after the tag as optional reinforcement. A single shared interval timer polls all active sessions. Each session gets at most one checkpoint job per interval bucket, even when multiple plugin instances are loaded or several sessions are active. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
+- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at each interval, by default at 5 minutes, then 10, 15, 20 minutes and so on. Each new user message resets the baseline, so the elapsed time and next checkpoint are measured from the latest message. When the turn ends, active monitoring and the checkpoint timer stop until the next turn. Change `server.checkpoints.intervalMinutes` to move the interval, or set `server.checkpoints.enabled` to `false` to turn checkpoints off. Each checkpoint is a compact hidden tag carrying the exact elapsed minutes since the latest user message, for example `<checkpoint>5m</checkpoint>`, `<checkpoint>10m</checkpoint>` and `<checkpoint>15m</checkpoint>`. The number is a fresh measurement, not cumulative with earlier checkpoint tags or status labels, and each user message resets the baseline. The behavior comes from your `AGENTS.md` rule; if you set `server.checkpoints.prompt`, that instruction is appended after the tag as optional reinforcement. A single shared interval timer polls all active sessions. Each session gets at most one checkpoint job per interval bucket, even when multiple plugin instances are loaded or several sessions are active. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
 - **Scope.** Only root sessions are tracked. Subagent sessions are left alone.
 
 The checkpoint text is a hidden prompt to the assistant, not a visible UI notification. If a model or client ignores hidden synthetic messages, only the visible TUI timestamps remain.
