@@ -1,0 +1,49 @@
+{
+  "name": "opencode-time-awareness",
+  "version": "0.1.0",
+  "description": "OpenCode plugin for visible message timestamps, hidden time context, queue-wait awareness, and elapsed-time checkpoints.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Rafael Jara",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "timestamps",
+    "time-awareness",
+    "tui"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rafaeljara-cmyk/opencode-time-awareness.git"
+  },
+  "homepage": "https://github.com/rafaeljara-cmyk/opencode-time-awareness#readme",
+  "bugs": {
+    "url": "https://github.com/rafaeljara-cmyk/opencode-time-awareness/issues"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./tui/dist/src/index.js"
+  },
+  "files": [
+    "src",
+    "tui/dist",
+    "tui/LICENSE",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    }
+  }
+}

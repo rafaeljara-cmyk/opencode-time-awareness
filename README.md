@@ -1,0 +1,91 @@
+# OpenCode Time Awareness
+
+An OpenCode V2 plugin that makes time visible in both directions:
+
+- the **server part** gives the model hidden send-time, queue-wait, previous-finish, and elapsed-time context;
+- the **TUI part** shows visible timestamps on user messages and completed assistant responses.
+
+It is local-only. It makes no network requests, sends no telemetry, and stores only a small delivery timestamp per user message plus the TUI timestamp settings.
+
+## Install
+
+Install from GitHub with OpenCode:
+
+```sh
+opencode plugin add github:rafaeljara-cmyk/opencode-time-awareness
+```
+
+The package exports both the server part (`time-awareness`) and the TUI part (`message-timestamps.tui`), so one entry loads both. For a manual configuration, add it to `~/.config/opencode/opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness"]
+}
+```
+
+Reload OpenCode after installing. OpenCode watches config and plugin changes; use `/reload` or `opencode service restart` if a local install does not appear.
+
+## What the model sees
+
+The server part attaches hidden metadata to user messages before each model call. Nothing is added to the visible transcript.
+
+- **Send time and gap.** A hidden suffix is attached to the user message:
+  `<time>2026-12-30 23:47:46 -03:00; since prev finish 2m</time>`.
+  The timestamp includes the local UTC offset. The gap is measured from the previous assistant finish notice when one is available.
+- **Queue wait.** When delivery happens at least five seconds after the send time, a second hidden tag records it:
+  `<got>23:47:58 +12s</got>`.
+  Short waits add no tag.
+- **Finish notice.** After a root-session turn finishes, the plugin queues a hidden `<end>YYYY-MM-DD HH:MM:SS ±HH:MM</end>` notice. It is not a new user turn and is used to calculate the next send gap.
+- **Elapsed-time checkpoints.** While a turn is active, the plugin queues one hidden checkpoint at 5 minutes, then at 10, 15, 20 minutes and so on. Each checkpoint asks for a brief status update with what is done, what is running, and what comes next. Checkpoints are deduplicated across plugin reloads and multiple server instances, and carry no visible description.
+- **Scope.** Only root sessions are tracked. Subagent sessions are left alone.
+
+The checkpoint text is a hidden prompt to the assistant, not a visible UI notification. If a model or client ignores hidden synthetic messages, only the visible TUI timestamps remain.
+
+## What the user sees
+
+The TUI part is a modified fork of
+[`opencode-message-timestamps`](https://github.com/alextanase24/opencode-message-timestamps).
+
+- **User messages:** a simple `HH:MM` clock appears right-aligned below the message.
+- **Assistant responses:** the completion time is appended to the footer after the model, elapsed time, and tokens-per-second metadata, for example:
+  `Build · model · Wed, Dec 30, 22:39 · elapsed · tok/s`.
+  The stamp is only added when the response has a completion time; streaming and interrupted responses get no stamp.
+- **Local time:** timezone and locale come from the system through `Intl`.
+
+### TUI commands and settings
+
+- `/timestamp` toggles all visible timestamps.
+- `/timestamp-settings` opens the settings dialog for enabling stamps, user or assistant stamps, dates, seconds, the session panel, date format, and hour format.
+
+Settings are stored in `message-timestamps.json` next to `cli.json` (normally `~/.config/opencode/message-timestamps.json` on Linux and macOS). The defaults are:
+
+```json
+{
+  "enabled": true,
+  "userMessages": true,
+  "assistantMessages": true,
+  "showDate": true,
+  "showSeconds": false,
+  "showSessionPanel": false,
+  "dateFormat": "custom",
+  "datePattern": "MMM DD",
+  "hourFormat": "24"
+}
+```
+
+The user message clock is intentionally always a simple 24-hour `HH:MM` below the message. The assistant footer uses the date and clock settings. Invalid or missing settings fall back to the defaults.
+
+## Development
+
+The server part is TypeScript in `src/index.ts`. The TUI part is the compiled fork in `tui/dist/src`. Run the timestamp checks with:
+
+```sh
+npm test
+```
+
+The server part imports `@opencode/plugin` and is loaded by OpenCode directly from the package export.
+
+## License
+
+MIT. See [LICENSE](./LICENSE). The TUI fork retains the upstream MIT license in [tui/LICENSE](./tui/LICENSE); see [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
