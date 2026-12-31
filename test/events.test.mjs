@@ -54,6 +54,10 @@ test("normalizes event definitions with safe defaults", () => {
     prompt: "",
     oncePerDay: true,
     scope: "session",
+    from: "00:00",
+    to: "24:00",
+    fromMinutes: 0,
+    toMinutes: 1440,
     at: "00:00",
     atMinutes: 0,
     windowMinutes: 1,
@@ -147,4 +151,52 @@ test("turnElapsed fires once per turn or repeats by threshold", () => {
     dueTurnElapsed(repeating, new Date(startedAt + 60 * 60 * 1000), startedAt)?.bucket,
     2,
   )
+})
+
+test("event time ranges block triggers outside from/to", () => {
+  const [night, longTurn, wrapped] = normalizeEvents([
+    {
+      name: "midnight",
+      type: "localTime",
+      at: "00:00",
+      windowMinutes: 600,
+      from: "00:00",
+      to: "06:00",
+    },
+    {
+      name: "workday-turn",
+      type: "turnElapsed",
+      afterMinutes: 30,
+      from: "08:00",
+      to: "20:00",
+    },
+    {
+      name: "late-turn",
+      type: "turnElapsed",
+      afterMinutes: 30,
+      from: "22:00",
+      to: "06:00",
+    },
+  ])
+  assert.equal(night.type, "localTime")
+  assert.equal(dueLocalTimeOccurrence(night, new Date(2026, 0, 15, 0, 5))?.day, "2026-01-15")
+  assert.equal(dueLocalTimeOccurrence(night, new Date(2026, 0, 15, 6, 1)), null)
+  assert.equal(dueLocalTimeOccurrence(night, new Date(2026, 0, 15, 10, 0)), null)
+
+  const eveningStart = new Date(2026, 0, 15, 19, 45).getTime()
+  assert.equal(longTurn.type, "turnElapsed")
+  assert.equal(dueTurnElapsed(longTurn, new Date(2026, 0, 15, 20, 1), eveningStart), null)
+  const earlyStart = new Date(2026, 0, 15, 8, 0).getTime()
+  assert.equal(
+    dueTurnElapsed(longTurn, new Date(2026, 0, 15, 8, 31), earlyStart)?.bucket,
+    1,
+  )
+  assert.equal(wrapped.type, "turnElapsed")
+  const wrappedStart = new Date(2026, 0, 15, 23, 50).getTime()
+  assert.equal(
+    dueTurnElapsed(wrapped, new Date(2026, 0, 16, 0, 30), wrappedStart)?.bucket,
+    1,
+  )
+  const morningStart = new Date(2026, 0, 16, 5, 50).getTime()
+  assert.equal(dueTurnElapsed(wrapped, new Date(2026, 0, 16, 6, 31), morningStart), null)
 })

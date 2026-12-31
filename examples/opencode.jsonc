@@ -11,6 +11,8 @@
               "type": "localTime",
               "enabled": false,
               "at": "00:00",
+              "from": "00:00",
+              "to": "06:00",
               "oncePerDay": true,
               "prompt": "It is after local midnight. Do not start new work. Give a concise handoff and ask the owner to sleep unless they explicitly said to continue."
             },
@@ -29,6 +31,8 @@
               "type": "turnElapsed",
               "enabled": false,
               "afterMinutes": 60,
+              "from": "08:00",
+              "to": "20:00",
               "oncePerTurn": true,
               "prompt": "This turn has been running for an hour. Summarize progress, note remaining work, and suggest a stopping point."
             }

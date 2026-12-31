@@ -7,6 +7,10 @@ export interface BaseTimeEvent {
   prompt: string
   oncePerDay: boolean
   scope: "session" | "global"
+  from: string
+  to: string
+  fromMinutes: number
+  toMinutes: number
 }
 
 export interface LocalTimeEvent extends BaseTimeEvent {
@@ -22,10 +26,6 @@ export interface SessionReturnEvent extends BaseTimeEvent {
   type: "sessionReturn"
   afterMinutes: number
   newSession: boolean
-  from: string
-  to: string
-  fromMinutes: number
-  toMinutes: number
 }
 
 export interface TurnElapsedEvent extends BaseTimeEvent {
@@ -89,6 +89,21 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
   if (!Array.isArray(raw)) return []
   const events: TimeEvent[] = []
   const seen = new Set<string>()
+  const parseRange = (
+    item: Record<string, unknown>,
+    defaultFrom: string,
+    defaultTo: string,
+  ): { from: string; to: string; fromMinutes: number; toMinutes: number } | null => {
+    const fromMinutes = parseLocalTime(item.from ?? defaultFrom)
+    const toMinutes = parseLocalTime(item.to ?? defaultTo, true)
+    if (fromMinutes === null || toMinutes === null) return null
+    return {
+      from: formatLocalMinutes(fromMinutes),
+      to: formatLocalMinutes(toMinutes),
+      fromMinutes,
+      toMinutes,
+    }
+  }
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue
     const item = entry as Record<string, unknown>
@@ -108,6 +123,8 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
         Number.isFinite(requestedWindow) && requestedWindow > 0
           ? Math.min(requestedWindow, 24 * 60)
           : 1
+      const range = parseRange(item, "00:00", "24:00")
+      if (!range) continue
       seen.add(name)
       events.push({
         name,
@@ -116,6 +133,7 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
         prompt,
         oncePerDay,
         scope,
+        ...range,
         at: formatLocalMinutes(atMinutes),
         atMinutes,
         windowMinutes,
@@ -126,9 +144,8 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
       const requestedGap = Number(item.afterMinutes ?? 300)
       const afterMinutes =
         Number.isFinite(requestedGap) && requestedGap > 0 ? requestedGap : 300
-      const fromMinutes = parseLocalTime(item.from ?? "07:00")
-      const toMinutes = parseLocalTime(item.to ?? "24:00", true)
-      if (fromMinutes === null || toMinutes === null) continue
+      const range = parseRange(item, "07:00", "24:00")
+      if (!range) continue
       seen.add(name)
       events.push({
         name,
@@ -137,17 +154,16 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
         prompt,
         oncePerDay,
         scope,
+        ...range,
         afterMinutes,
         newSession: item.newSession !== false,
-        from: formatLocalMinutes(fromMinutes),
-        to: formatLocalMinutes(toMinutes),
-        fromMinutes,
-        toMinutes,
       })
     } else {
       const requestedElapsed = Number(item.afterMinutes ?? 60)
       const afterMinutes =
         Number.isFinite(requestedElapsed) && requestedElapsed > 0 ? requestedElapsed : 60
+      const range = parseRange(item, "00:00", "24:00")
+      if (!range) continue
       seen.add(name)
       events.push({
         name,
@@ -156,6 +172,7 @@ export function normalizeEvents(raw: unknown): TimeEvent[] {
         prompt,
         oncePerDay,
         scope,
+        ...range,
         afterMinutes,
         oncePerTurn: item.oncePerTurn !== false,
       })
@@ -180,6 +197,7 @@ export function dueLocalTimeOccurrence(
   event: LocalTimeEvent,
   now: Date,
 ): LocalTimeOccurrence | null {
+  if (!inLocalClockWindow(now, event.fromMinutes, event.toMinutes)) return null
   const nowMs = now.getTime()
   const windowMs = event.windowMinutes * 60 * 1000
   const hour = Math.floor(event.atMinutes / 60)
@@ -219,6 +237,7 @@ export function dueTurnElapsed(
   now: Date,
   startedAt: number,
 ): TurnElapsedOccurrence | null {
+  if (!inLocalClockWindow(now, event.fromMinutes, event.toMinutes)) return null
   if (!Number.isFinite(startedAt) || startedAt <= 0) return null
   const elapsedMs = now.getTime() - startedAt
   if (elapsedMs < 0) return null

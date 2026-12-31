@@ -102,6 +102,8 @@ Common fields:
 | `prompt` | `(empty)` | Optional instruction appended after the event tag. |
 | `oncePerDay` | `true` | Fire at most once per local calendar day. For `localTime` the daily occurrence claim always applies. |
 | `scope` | `session` | Claim scope for once-per-day deduplication. Use `global` to share the daily claim across sessions. |
+| `from` | `00:00` for `localTime` and `turnElapsed`, `07:00` for `sessionReturn` | Local window start, inclusive. Events never fire outside `from` to `to`. |
+| `to` | `24:00` | Local window end, exclusive. Windows may wrap midnight. |
 
 `localTime` fields:
 
@@ -118,8 +120,6 @@ Common fields:
 | --- | --- | --- |
 | `afterMinutes` | `300` | Minimum gap since the previous user message in the same session. Triggers when the gap is greater than this value. |
 | `newSession` | `true` | Trigger on the first user message of a new session. |
-| `from` | `07:00` | Local window start, inclusive. |
-| `to` | `24:00` | Local window end, exclusive. Windows may wrap midnight. |
 
 `turnElapsed` fields:
 
@@ -144,6 +144,8 @@ Example: a daily midnight event while a turn is active plus a once-per-day greet
               "name": "midnight",
               "type": "localTime",
               "at": "00:00",
+              "from": "00:00",
+              "to": "06:00",
               "oncePerDay": true,
               "prompt": "It is after local midnight. Do not start new work. Give a concise handoff and ask the owner to sleep unless they explicitly said to continue."
             },
@@ -162,6 +164,8 @@ Example: a daily midnight event while a turn is active plus a once-per-day greet
               "type": "turnElapsed",
               "enabled": false,
               "afterMinutes": 60,
+              "from": "08:00",
+              "to": "20:00",
               "oncePerTurn": true,
               "prompt": "This turn has been running for an hour. Summarize progress, note remaining work, and suggest a stopping point."
             }
@@ -172,6 +176,8 @@ Example: a daily midnight event while a turn is active plus a once-per-day greet
   ]
 }
 ```
+
+Every event type accepts `from`/`to` clock bounds and never fires outside them. For example, a midnight event with `from: "00:00"` and `to: "06:00"` does nothing at 10:00.
 
 With `onPrompt` left at its default `false`, the midnight event fires only once at the scheduled time while a turn is active. It does not attach to messages sent later that night. To catch a prompt inside an overnight window instead, set `windowMinutes` and `onPrompt: true`. The once-per-day claim prevents a second trigger in the same local day for the same session. Use `"scope": "global"` if you want one claim shared across sessions.
 
