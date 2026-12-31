@@ -3,7 +3,13 @@ import { Plugin } from "@opencode/plugin"
 const CHECK_EVERY_MS = 15 * 1000
 const DEFAULT_CHECKPOINT_MINUTES = 5
 const DEFAULT_QUEUE_WAIT_SECONDS = 5
-const checkpointClaims = new Set<string>()
+const CLAIM_KEY = Symbol.for("time-awareness.checkpoint-claims")
+function checkpointClaimSet(): Set<string> {
+  const host = globalThis as Record<symbol, unknown>
+  if (!(host[CLAIM_KEY] instanceof Set)) host[CLAIM_KEY] = new Set<string>()
+  return host[CLAIM_KEY] as Set<string>
+}
+const checkpointClaims = checkpointClaimSet()
 
 function formatDuration(ms: number): string {
   const totalSeconds = Math.max(0, Math.round(ms / 1000))
