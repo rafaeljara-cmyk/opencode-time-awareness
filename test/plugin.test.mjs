@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import test, { mock } from "node:test"
 
 import plugin from "../src/index.ts"
 
@@ -109,15 +109,20 @@ function resetRuntime() {
   runtime.send = null
 }
 
-async function waitFor(predicate, attempts = 50) {
+async function waitFor(predicate, attempts = 100) {
   for (let index = 0; index < attempts; index += 1) {
     if (predicate()) return
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setImmediate(resolve))
   }
   throw new Error("condition was not met")
 }
 
-test("active-turn checkpoint attaches to the latest user context on the next model call", async () => {
+function useFakeTimeouts() {
+  mock.timers.enable({ apis: ["setTimeout"] })
+}
+
+test("user prompt arms 5m checkpoint and at 5m arms the 10m checkpoint", async () => {
+  useFakeTimeouts()
   const { ctx, hooks, syntheticCalls } = makeCtx()
   const cleanup = await plugin.setup(ctx)
   try {
@@ -127,15 +132,22 @@ test("active-turn checkpoint attaches to the latest user context on the next mod
     await hooks.prompt(prompt)
     assert.equal(prompt.metadata.timeAwarenessSentAt, startedAt)
     const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-active")
+    assert.equal(state.armedCheckpoint.bucket, 1)
+    assert.equal(state.armedCheckpoint.dueAt, startedAt + 5 * 60 * 1000)
+    assert.equal(state.pendingCheckpoints, undefined)
 
     Date.now = () => startedAt + 5 * 60 * 1000
-    await runtime.send("s-active", ctx)
-    const state = runtime.active.get("s-active")
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoints?.length === 1)
+    assert.equal(state.armedCheckpoint.bucket, 2)
+    assert.equal(state.armedCheckpoint.dueAt, startedAt + 10 * 60 * 1000)
+    assert.deepEqual(
+      state.pendingCheckpoints.map((item) => item.bucket),
+      [1],
+    )
+    assert.equal(state.pendingCheckpoints[0].text, "<checkpoint>5m</checkpoint>")
     assert.equal(syntheticCalls.length, 0)
-    assert.ok(state.pendingCheckpoint)
-    assert.equal(state.pendingCheckpoint.bucket, 1)
-    assert.equal(state.pendingCheckpoint.startedAt, startedAt)
-    assert.match(state.pendingCheckpoint.text, /^<checkpoint>5m<\/checkpoint>$/)
 
     const user = {
       id: "user-1",
@@ -147,19 +159,67 @@ test("active-turn checkpoint attaches to the latest user context on the next mod
     const messages = [user]
     await hooks.context({ sessionID: "s-active", messages })
     assert.match(user.text, /<checkpoint>5m<\/checkpoint>/)
-    assert.equal(state.pendingCheckpoint, undefined)
-
+    assert.equal(state.pendingCheckpoints, undefined)
     const deliveredText = user.text
     await hooks.context({ sessionID: "s-active", messages })
     assert.equal(user.text, deliveredText)
+
+    Date.now = () => startedAt + 10 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoints?.length === 1)
+    assert.equal(state.pendingCheckpoints[0].bucket, 2)
+    assert.equal(state.pendingCheckpoints[0].text, "<checkpoint>10m</checkpoint>")
+    assert.equal(state.armedCheckpoint.bucket, 3)
   } finally {
     await cleanup()
     resetRuntime()
+    mock.timers.reset()
     Date.now = realNow
   }
 })
 
-test("end of turn clears a pending checkpoint before a delayed storage write finishes", async () => {
+test("all due checkpoints are queued in order until the next model context", async () => {
+  useFakeTimeouts()
+  const { ctx, hooks } = makeCtx()
+  const cleanup = await plugin.setup(ctx)
+  try {
+    const startedAt = new Date(2026, 0, 15, 11, 0, 0).getTime()
+    Date.now = () => startedAt
+    await hooks.prompt({ sessionID: "s-queue", metadata: {} })
+    const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-queue")
+
+    Date.now = () => startedAt + 5 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoints?.length === 1)
+    Date.now = () => startedAt + 10 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoints?.length === 2)
+    assert.deepEqual(
+      state.pendingCheckpoints.map((item) => item.text),
+      ["<checkpoint>5m</checkpoint>", "<checkpoint>10m</checkpoint>"],
+    )
+
+    const user = {
+      id: "user-queue",
+      role: "user",
+      sessionID: "s-queue",
+      text: "working",
+      metadata: { timeAwarenessSentAt: startedAt },
+    }
+    await hooks.context({ sessionID: "s-queue", messages: [user] })
+    assert.match(user.text, /<checkpoint>5m<\/checkpoint> <checkpoint>10m<\/checkpoint>/)
+    assert.equal(state.pendingCheckpoints, undefined)
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})
+
+test("end of turn disarms future checkpoints and drops due ones before storage completes", async () => {
+  useFakeTimeouts()
   const { ctx, hooks, pushEvent, syntheticCalls } = makeCtx()
   let releaseStorage
   const storageGate = new Promise((resolve) => {
@@ -170,17 +230,21 @@ test("end of turn clears a pending checkpoint before a delayed storage write fin
   }
   const cleanup = await plugin.setup(ctx)
   try {
-    const startedAt = new Date(2026, 0, 15, 11, 0, 0).getTime()
+    const startedAt = new Date(2026, 0, 15, 12, 0, 0).getTime()
     Date.now = () => startedAt
     await hooks.prompt({ sessionID: "s-ended", metadata: {} })
     const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-ended")
 
     Date.now = () => startedAt + 5 * 60 * 1000
-    await runtime.send("s-ended", ctx)
-    assert.ok(runtime.active.get("s-ended")?.pendingCheckpoint)
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoints?.length === 1)
+    assert.equal(state.armedCheckpoint.bucket, 2)
 
     pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-ended" } })
     await waitFor(() => !runtime.active.has("s-ended"))
+    assert.equal(state.armedCheckpoint, undefined)
+    assert.equal(state.pendingCheckpoints, undefined)
 
     const user = {
       id: "user-ended",
@@ -192,65 +256,76 @@ test("end of turn clears a pending checkpoint before a delayed storage write fin
     await hooks.context({ sessionID: "s-ended", messages: [user] })
     assert.equal(user.text.includes("<checkpoint>"), false)
 
-    releaseStorage()
-    await runtime.send("s-ended", ctx)
-    assert.equal(syntheticCalls.length, 0)
+    Date.now = () => startedAt + 15 * 60 * 1000
+    mock.timers.tick(10 * 60 * 1000)
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(runtime.active.has("s-ended"), false)
+    assert.equal(syntheticCalls.length, 0)
+    releaseStorage()
   } finally {
     releaseStorage()
     await cleanup()
     resetRuntime()
+    mock.timers.reset()
     Date.now = realNow
   }
 })
 
-test("a new user prompt discards the previous turn pending checkpoint", async () => {
+test("a new user prompt disarms the old turn and arms 5m from the new message", async () => {
+  useFakeTimeouts()
   const { ctx, hooks } = makeCtx()
   const cleanup = await plugin.setup(ctx)
   try {
-    const startedAt = new Date(2026, 0, 15, 12, 0, 0).getTime()
-    Date.now = () => startedAt
+    const firstAt = new Date(2026, 0, 15, 13, 0, 0).getTime()
+    Date.now = () => firstAt
     await hooks.prompt({ sessionID: "s-reset", metadata: {} })
     const runtime = globalThis[RUNTIME_KEY]
+    const firstState = runtime.active.get("s-reset")
 
-    Date.now = () => startedAt + 5 * 60 * 1000
-    await runtime.send("s-reset", ctx)
-    assert.ok(runtime.active.get("s-reset")?.pendingCheckpoint)
+    const secondAt = firstAt + 2 * 60 * 1000
+    Date.now = () => secondAt
+    const secondPrompt = { sessionID: "s-reset", metadata: {} }
+    await hooks.prompt(secondPrompt)
+    const secondState = runtime.active.get("s-reset")
+    assert.notEqual(secondState, firstState)
+    assert.equal(firstState.armedCheckpoint, undefined)
+    assert.equal(secondState.armedCheckpoint.bucket, 1)
+    assert.equal(secondState.armedCheckpoint.dueAt, secondAt + 5 * 60 * 1000)
 
-    const nextAt = startedAt + 5 * 60 * 1000 + 30_000
-    Date.now = () => nextAt
-    await hooks.prompt({ sessionID: "s-reset", metadata: {} })
-    assert.equal(runtime.active.get("s-reset")?.pendingCheckpoint, undefined)
+    Date.now = () => firstAt + 5 * 60 * 1000
+    mock.timers.tick(3 * 60 * 1000)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(secondState.pendingCheckpoints, undefined)
 
-    const user = {
-      id: "user-new",
-      role: "user",
-      sessionID: "s-reset",
-      text: "new request",
-      metadata: { timeAwarenessSentAt: nextAt },
-    }
-    await hooks.context({ sessionID: "s-reset", messages: [user] })
-    assert.equal(user.text.includes("<checkpoint>"), false)
+    Date.now = () => secondAt + 5 * 60 * 1000
+    mock.timers.tick(2 * 60 * 1000)
+    await waitFor(() => secondState.pendingCheckpoints?.length === 1)
+    assert.equal(secondState.pendingCheckpoints[0].startedAt, secondAt)
+    assert.equal(secondState.pendingCheckpoints[0].text, "<checkpoint>5m</checkpoint>")
   } finally {
     await cleanup()
     resetRuntime()
+    mock.timers.reset()
     Date.now = realNow
   }
 })
 
 test("checkpoints are delivered even when visible context tags are disabled", async () => {
+  useFakeTimeouts()
   const { ctx, hooks } = makeCtx({ context: false, checkpoints: { enabled: true } })
   const cleanup = await plugin.setup(ctx)
   try {
-    const startedAt = new Date(2026, 0, 15, 13, 0, 0).getTime()
+    const startedAt = new Date(2026, 0, 15, 14, 0, 0).getTime()
     Date.now = () => startedAt
     const prompt = { sessionID: "s-quiet", metadata: {} }
     await hooks.prompt(prompt)
     assert.equal(prompt.metadata.timeAwarenessSentAt, startedAt)
     const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-quiet")
 
     Date.now = () => startedAt + 5 * 60 * 1000
-    await runtime.send("s-quiet", ctx)
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoints?.length === 1)
     const user = {
       id: "user-quiet",
       role: "user",
@@ -264,11 +339,13 @@ test("checkpoints are delivered even when visible context tags are disabled", as
   } finally {
     await cleanup()
     resetRuntime()
+    mock.timers.reset()
     Date.now = realNow
   }
 })
 
-test("turn end while a checkpoint history check is in flight does not leave a pending checkpoint", async () => {
+test("turn end during a history check leaves no pending or armed checkpoint", async () => {
+  useFakeTimeouts()
   const { ctx, hooks, pushEvent } = makeCtx()
   let releaseContext
   const contextGate = new Promise((resolve) => {
@@ -276,29 +353,36 @@ test("turn end while a checkpoint history check is in flight does not leave a pe
   })
   const cleanup = await plugin.setup(ctx)
   try {
-    const startedAt = new Date(2026, 0, 15, 14, 0, 0).getTime()
+    const startedAt = new Date(2026, 0, 15, 15, 0, 0).getTime()
     Date.now = () => startedAt
     await hooks.prompt({ sessionID: "s-race", metadata: {} })
     const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-race")
 
-    Date.now = () => startedAt + 5 * 60 * 1000
     ctx._contextGate = contextGate
-    const sending = runtime.send("s-race", ctx)
+    Date.now = () => startedAt + 5 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
     await waitFor(() => ctx._contextStarted === true)
 
     pushEvent({ type: "session.idle", data: { sessionID: "s-race" } })
     await waitFor(() => !runtime.active.has("s-race"))
 
     releaseContext()
-    await sending
-    assert.equal(runtime.active.has("s-race"), false)
+    await waitFor(() => runtime.sending.size === 0)
+    assert.equal(state.armedCheckpoint, undefined)
+    assert.equal(state.pendingCheckpoints, undefined)
     for (const key of runtime.claims) {
       assert.equal(key.startsWith("s-race:"), false)
     }
+    Date.now = () => startedAt + 15 * 60 * 1000
+    mock.timers.tick(10 * 60 * 1000)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(runtime.active.has("s-race"), false)
   } finally {
     releaseContext()
     await cleanup()
     resetRuntime()
+    mock.timers.reset()
     Date.now = realNow
   }
 })

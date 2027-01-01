@@ -19,15 +19,26 @@ const DEFAULT_QUEUE_WAIT_SECONDS = 5
 const RUNTIME_KEY = Symbol.for("gridlery.time-awareness.checkpoint-runtime")
 const CHECKPOINT_SOURCES = new Set(["time-awareness", "gridlery.turn-checkpoint"])
 
+interface PendingCheckpoint {
+  text: string
+  bucket: number
+  startedAt: number
+}
+
+interface ArmedCheckpoint {
+  bucket: number
+  startedAt: number
+  dueAt: number
+  timer: ReturnType<typeof setTimeout>
+}
+
 interface CheckpointState {
   startedAt: number
   lastNoticeAt: number
   pendingInboxID?: string
-  pendingCheckpoint?: {
-    text: string
-    bucket: number
-    startedAt: number
-  }
+  armedCheckpoint?: ArmedCheckpoint
+  pendingCheckpoints?: PendingCheckpoint[]
+  inspectingHistory?: boolean
 }
 
 interface CheckpointRuntime {
@@ -184,8 +195,8 @@ export default Plugin.define({
       )
       .sort((a, b) => Number(b.type === "newDay") - Number(a.type === "newDay"))
     const eventsEnabled = enabledEvents.length > 0
-    const trackActive =
-      checkpointsEnabled || activeTimeEvents.length > 0 || activeTurnEvents.length > 0
+    const hasTimedEvents = activeTimeEvents.length > 0 || activeTurnEvents.length > 0
+    const trackActive = checkpointsEnabled || hasTimedEvents
     if (!contextEnabled && !checkpointsEnabled && !eventsEnabled) return async () => {}
     const checkpointMinutes = positiveNumber(
       checkpointOptions.intervalMinutes,
@@ -211,8 +222,9 @@ export default Plugin.define({
     const eventClaims = runtime.eventClaims
     const eventSending = runtime.eventSending
     const lastStampBySession = new Map<string, { day: string; offset: string }>()
+    const deliveryCache = new Map<string, number>()
     const ensureTimer = () => {
-      if (!trackActive || runtime.timer) return
+      if (!hasTimedEvents || runtime.timer) return
       runtime.timer = setInterval(() => {
         const activeCtx = runtime.ctx
         if (!activeCtx || !runtime.send) return
@@ -227,36 +239,111 @@ export default Plugin.define({
       runtime.timer = null
     }
 
-    const sendCheckpoint = async (sessionID: string, activeCtx: any) => {
+    const disarmCheckpoint = (state: CheckpointState | undefined) => {
+      if (!state) return
+      if (state.armedCheckpoint) {
+        clearTimeout(state.armedCheckpoint.timer)
+        state.armedCheckpoint = undefined
+      }
+      state.pendingCheckpoints = undefined
+    }
+
+    const checkpointTextFor = (bucket: number): string => {
+      const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
+      const minutes = Math.max(1, bucket) * checkpointMinutes
+      const minutesText = Number.isInteger(minutes)
+        ? String(minutes)
+        : String(Number(minutes.toFixed(2)))
+      return `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
+    }
+
+    const stopSession = (sessionID: string) => {
       const state = active.get(sessionID)
-      if (!state || state.pendingInboxID || state.pendingCheckpoint) return
-      try {
-        const session = await activeCtx.session.get({ sessionID })
-        if (session.parentID) {
-          active.delete(sessionID)
-          return
-        }
-      } catch {
-        // If the session lookup fails, skip this tick.
-        return
+      disarmCheckpoint(state)
+      active.delete(sessionID)
+      lastUserMessageAt.delete(sessionID)
+      for (const key of checkpointClaims) {
+        if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
       }
-      if (active.get(sessionID) !== state) return
-      const now = Date.now()
-      const startedAt = lastUserMessageAt.get(sessionID) ?? state.startedAt
-      const elapsed = now - startedAt
-      if (elapsed < checkpointMs || now - state.lastNoticeAt < checkpointMs) return
-      const bucket = Math.floor(elapsed / checkpointMs)
+      if (active.size === 0) {
+        stopTimer()
+        deliveryCache.clear()
+      }
+    }
+
+    const armCheckpoint = (
+      sessionID: string,
+      state: CheckpointState,
+      bucket: number,
+      startedAt: number,
+    ) => {
+      if (!checkpointsEnabled || active.get(sessionID) !== state) return
+      if (state.armedCheckpoint) {
+        clearTimeout(state.armedCheckpoint.timer)
+        state.armedCheckpoint = undefined
+      }
+      const dueAt = startedAt + bucket * checkpointMs
+      const delay = Math.max(0, dueAt - Date.now())
+      const armed = {
+        bucket,
+        startedAt,
+        dueAt,
+        timer: undefined as unknown as ReturnType<typeof setTimeout>,
+      }
+      armed.timer = setTimeout(() => {
+        if (state.armedCheckpoint !== armed) return
+        state.armedCheckpoint = undefined
+        if (active.get(sessionID) !== state) return
+        // Arm the next interval immediately when this checkpoint becomes due.
+        armCheckpoint(sessionID, state, bucket + 1, startedAt)
+        const activeCtx = runtime.ctx ?? ctx
+        void deliverCheckpoint(sessionID, state, bucket, startedAt, activeCtx)
+      }, delay)
+      if (active.get(sessionID) === state) {
+        state.armedCheckpoint = armed
+      } else {
+        clearTimeout(armed.timer)
+      }
+    }
+
+    const startTurn = (sessionID: string, now: number): CheckpointState => {
+      const previous = active.get(sessionID)
+      if (previous) disarmCheckpoint(previous)
+      const state: CheckpointState = { startedAt: now, lastNoticeAt: now }
+      lastUserMessageAt.set(sessionID, now)
+      active.set(sessionID, state)
+      if (checkpointsEnabled) armCheckpoint(sessionID, state, 1, now)
+      if (hasTimedEvents) ensureTimer()
+      for (const key of checkpointClaims) {
+        if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
+      }
+      return state
+    }
+
+    const deliverCheckpoint = async (
+      sessionID: string,
+      state: CheckpointState,
+      bucket: number,
+      startedAt: number,
+      activeCtx: any,
+    ) => {
+      if (active.get(sessionID) !== state || !activeCtx) return
       const claimKey = `${sessionID}:${startedAt}:${bucket}`
-      if (checkpointClaims.has(claimKey) || runtime.sending.has(claimKey)) {
-        state.lastNoticeAt = now
-        return
-      }
+      if (checkpointClaims.has(claimKey) || runtime.sending.has(claimKey)) return
       runtime.sending.add(claimKey)
       try {
-        const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
-        const minutes = Math.max(1, bucket) * checkpointMinutes
-        const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
-        const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
+        try {
+          const session = await activeCtx.session.get({ sessionID })
+          if (session?.parentID) {
+            if (active.get(sessionID) === state) stopSession(sessionID)
+            return
+          }
+        } catch {
+          return
+        }
+        if (active.get(sessionID) !== state) return
+        const text = checkpointTextFor(bucket)
+        state.inspectingHistory = true
         try {
           const messages = (await activeCtx.session.context({ sessionID })) as any[]
           const latestUserMessage = [...messages]
@@ -278,28 +365,25 @@ export default Plugin.define({
               Math.abs(Number(latestUserMessage.metadata.timeAwarenessSentAt) - startedAt) <= 60_000 &&
               contextText(latestUserMessage).includes(text))
           if (alreadySent) {
-            if (active.get(sessionID) === state) {
-              checkpointClaims.add(claimKey)
-              state.lastNoticeAt = now
-            }
+            if (active.get(sessionID) === state) checkpointClaims.add(claimKey)
             return
           }
         } catch {
-          // If history cannot be read, continue with the in-memory claim.
+          // If history cannot be read, still queue the due checkpoint.
+        } finally {
+          state.inspectingHistory = false
         }
-        if (active.get(sessionID) !== state) {
-          checkpointClaims.delete(claimKey)
-          return
-        }
+        if (active.get(sessionID) !== state) return
         checkpointClaims.add(claimKey)
-        // Keep the checkpoint on the active turn state and inject it into the
-        // latest user context on the next model call. If the turn ends first,
-        // stopSession deletes it so no checkpoint appears after the turn.
-        state.pendingCheckpoint = { text, bucket, startedAt }
-        state.lastNoticeAt = now
-      } catch {
-        checkpointClaims.delete(claimKey)
-        state.lastNoticeAt = now
+        if (!state.pendingCheckpoints) state.pendingCheckpoints = []
+        if (
+          !state.pendingCheckpoints.some(
+            (item) => item.bucket === bucket && item.startedAt === startedAt,
+          )
+        ) {
+          state.pendingCheckpoints.push({ text, bucket, startedAt })
+        }
+        state.lastNoticeAt = Date.now()
       } finally {
         runtime.sending.delete(claimKey)
       }
@@ -422,18 +506,15 @@ export default Plugin.define({
       try {
         const session = await activeCtx.session.get({ sessionID })
         if (session?.parentID) {
-          active.delete(sessionID)
+          if (active.get(sessionID) === state) stopSession(sessionID)
           return
         }
       } catch {
         return
       }
       if (active.get(sessionID) !== state) return
-      const now = Date.now()
-      if (checkpointsEnabled) await sendCheckpoint(sessionID, activeCtx)
-      if (active.get(sessionID) !== state || state.pendingInboxID) return
-      if (activeTimeEvents.length > 0 || activeTurnEvents.length > 0) {
-        await sendActiveTimeEvents(sessionID, activeCtx, state, new Date(now))
+      if (hasTimedEvents) {
+        await sendActiveTimeEvents(sessionID, activeCtx, state, new Date(Date.now()))
       }
     }
     runtime.send = processActiveSession
@@ -497,12 +578,7 @@ export default Plugin.define({
         const now = Date.now()
         const nowDate = new Date(now)
         if (trackActive) {
-          lastUserMessageAt.set(event.sessionID, now)
-          active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
-          ensureTimer()
-          for (const key of checkpointClaims) {
-            if (key.startsWith(`${event.sessionID}:`)) checkpointClaims.delete(key)
-          }
+          startTurn(event.sessionID, now)
         }
         let metadata = ((event as any).metadata ?? {}) as Record<string, any>
         const pendingEvents: Array<{ name: string; prompt: string }> = []
@@ -652,7 +728,6 @@ export default Plugin.define({
       }
     })
 
-    const deliveryCache = new Map<string, number>()
     const contextRegistration =
       contextEnabled || checkpointsEnabled || eventsEnabled
         ? await ctx.session.hook("context", async (event) => {
@@ -739,12 +814,22 @@ export default Plugin.define({
                 }
                 if (index === latestUserIndex && checkpointsEnabled) {
                   const activeState = active.get(sessionID)
-                  const pendingCheckpoint = activeState?.pendingCheckpoint
-                  if (activeState && pendingCheckpoint) {
-                    if (!text.includes(pendingCheckpoint.text) && !suffix.includes(pendingCheckpoint.text)) {
-                      suffix += ` ${pendingCheckpoint.text}`
+                  const pendingCheckpoints = activeState?.pendingCheckpoints
+                  if (
+                    activeState &&
+                    !activeState.inspectingHistory &&
+                    pendingCheckpoints &&
+                    pendingCheckpoints.length > 0
+                  ) {
+                    for (const pendingCheckpoint of pendingCheckpoints) {
+                      if (
+                        !text.includes(pendingCheckpoint.text) &&
+                        !suffix.includes(pendingCheckpoint.text)
+                      ) {
+                        suffix += ` ${pendingCheckpoint.text}`
+                      }
                     }
-                    activeState.pendingCheckpoint = undefined
+                    activeState.pendingCheckpoints = undefined
                     activeState.lastNoticeAt = Date.now()
                   }
                 }
@@ -756,19 +841,6 @@ export default Plugin.define({
           })
         : null
 
-    const stopSession = (sessionID: string) => {
-      const state = active.get(sessionID)
-      if (state) state.pendingCheckpoint = undefined
-      active.delete(sessionID)
-      lastUserMessageAt.delete(sessionID)
-      for (const key of checkpointClaims) {
-        if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
-      }
-      if (active.size === 0) {
-        stopTimer()
-        deliveryCache.clear()
-      }
-    }
     const controller = new AbortController()
     const eventLoop = (async () => {
       try {
@@ -795,13 +867,7 @@ export default Plugin.define({
             } catch {
               continue
             }
-            const now = Date.now()
-            lastUserMessageAt.set(sessionID, now)
-            active.set(sessionID, { startedAt: now, lastNoticeAt: now })
-            ensureTimer()
-            for (const key of checkpointClaims) {
-              if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
-            }
+            startTurn(sessionID, Date.now())
           } else if (event.type === "session.inbox.delivered") {
             if (!trackActive) continue
             const state = active.get(sessionID)
@@ -813,9 +879,7 @@ export default Plugin.define({
             }
           } else if (event.type === "session.execution.started") {
             if (trackActive && !active.has(sessionID)) {
-              const now = Date.now()
-              active.set(sessionID, { startedAt: now, lastNoticeAt: now })
-              ensureTimer()
+              startTurn(sessionID, Date.now())
             }
           } else {
             const now = Date.now()
@@ -849,6 +913,7 @@ export default Plugin.define({
       }
       if (runtime.contexts.size === 0) {
         stopTimer()
+        for (const state of runtime.active.values()) disarmCheckpoint(state)
         runtime.active.clear()
         runtime.lastUserMessageAt.clear()
         runtime.lastPromptAt.clear()
