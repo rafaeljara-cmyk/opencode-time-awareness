@@ -260,14 +260,26 @@ export function shouldFireSessionReturn(
   lastAssistantResponseAt = 0,
 ): boolean {
   if (!inLocalClockWindow(now, event.fromMinutes, event.toMinutes)) return false
-  if (!previousPromptAt) return event.newSession
-  const referenceAt =
-    event.since === "user"
-      ? previousPromptAt
-      : lastAssistantResponseAt > 0
-        ? lastAssistantResponseAt
-        : previousPromptAt
-  return now.getTime() - referenceAt > event.afterMinutes * 60 * 1000
+  const nowMs = now.getTime()
+  const thresholdMs = event.afterMinutes * 60 * 1000
+  if (event.since === "user") {
+    if (!previousPromptAt) return event.newSession
+    return nowMs - previousPromptAt > thresholdMs
+  }
+  // An assistant-relative return event is armed only by an assistant turn
+  // end. A newer user message consumes or eliminates that pending event, so
+  // do not compare against an older turn end while a newer turn is active.
+  if (!lastAssistantResponseAt) {
+    if (!previousPromptAt) return event.newSession
+    return nowMs - previousPromptAt > thresholdMs
+  }
+  if (previousPromptAt && lastAssistantResponseAt <= previousPromptAt) {
+    return false
+  }
+  if (!previousPromptAt && !event.newSession) {
+    return false
+  }
+  return nowMs - lastAssistantResponseAt > thresholdMs
 }
 
 export interface TurnElapsedOccurrence {

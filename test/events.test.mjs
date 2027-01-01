@@ -149,6 +149,44 @@ test("sessionReturn fires for new sessions and long gaps inside the local window
   }
 })
 
+test("sessionReturn pending events are cleared by a newer message before the limit", () => {
+  const [welcome] = normalizeEvents([
+    {
+      name: "welcome-back",
+      type: "sessionReturn",
+      since: "assistant",
+      afterMinutes: 60,
+      newSession: false,
+      oncePerDay: false,
+      from: "00:00",
+      to: "24:00",
+    },
+  ])
+  assert.equal(welcome.type, "sessionReturn")
+  const at = (h, m) => new Date(2026, 0, 15, h, m)
+  const previousUser = at(8, 0).getTime()
+  const assistantReply = at(9, 0).getTime()
+
+  // A message before the limit eliminates the pending return event.
+  assert.equal(
+    shouldFireSessionReturn(welcome, at(9, 30), previousUser, assistantReply),
+    false,
+  )
+  // A later message before the next assistant turn ends must not reuse the
+  // old turn-end timestamp, even though that old timestamp is now over an hour
+  // in the past.
+  assert.equal(
+    shouldFireSessionReturn(welcome, at(10, 30), at(9, 30).getTime(), assistantReply),
+    false,
+  )
+  // The next assistant turn end arms a fresh pending event.
+  const nextAssistantReply = at(9, 31).getTime()
+  assert.equal(
+    shouldFireSessionReturn(welcome, at(10, 32), at(9, 30).getTime(), nextAssistantReply),
+    true,
+  )
+})
+
 test("localDayKey uses the local calendar date", () => {
   assert.equal(localDayKey(new Date(2026, 11, 31, 23, 59)), "2026-12-31")
   assert.equal(localDayKey(new Date(2027, 0, 1, 0, 0)), "2027-01-01")
