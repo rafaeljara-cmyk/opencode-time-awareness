@@ -258,14 +258,25 @@ export default Plugin.define({
         const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
         const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
         try {
-          const messages = await activeCtx.session.context({ sessionID })
-          const alreadySent = messages.some(
-            (message: any) =>
-              (CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
+          const messages = (await activeCtx.session.context({ sessionID })) as any[]
+          const latestUserMessage = [...messages]
+            .reverse()
+            .find(
+              (message: any) =>
+                message?.role === "user" &&
+                typeof message?.metadata?.timeAwarenessSentAt === "number" &&
+                message.metadata.timeAwarenessSentAt > 0,
+            )
+          const alreadySent =
+            messages.some(
+              (message: any) =>
+                CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
                 Number(message?.metadata?.bucket) === bucket &&
-                Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000) ||
-              (message?.role === "user" && contextText(message).includes(text)),
-          )
+                Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000,
+            ) ||
+            (latestUserMessage &&
+              Math.abs(Number(latestUserMessage.metadata.timeAwarenessSentAt) - startedAt) <= 60_000 &&
+              contextText(latestUserMessage).includes(text))
           if (alreadySent) {
             checkpointClaims.add(claimKey)
             state.lastNoticeAt = now
