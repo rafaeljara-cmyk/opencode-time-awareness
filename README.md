@@ -147,7 +147,7 @@ Example: a daily midnight event while a turn is active plus a once-per-day greet
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": {
           "events": [
@@ -243,7 +243,7 @@ With this rule in place, the default plugin setup is enough. No checkpoint promp
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3"]
 }
 ```
 
@@ -257,7 +257,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": {
           "checkpoints": {
@@ -277,7 +277,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": {
           "checkpoints": {
@@ -297,7 +297,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": {
           "checkpoints": {
@@ -317,7 +317,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": {
           "checkpoints": {
@@ -339,7 +339,7 @@ No options are needed. The model gets hidden `<t>HH:MM</t>` clocks, compact queu
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3"]
 }
 ```
 
@@ -351,7 +351,7 @@ Keep hidden time context for the model, but turn off visible timestamps and chec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "enabled": false,
         "server": { "checkpoints": { "enabled": false } }
@@ -369,7 +369,7 @@ Useful for long builds or audits where five-minute updates are too frequent:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": { "checkpoints": { "intervalMinutes": 10 } }
       }
@@ -386,7 +386,7 @@ Show local times in the TUI without adding hidden time tags or checkpoints to mo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": { "enabled": false }
       }
@@ -403,7 +403,7 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "enabled": false,
         "server": { "enabled": true }
@@ -421,7 +421,7 @@ By default `<got>+Ns</got>` is only added when a message waits at least five sec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "server": { "queueWaitSeconds": 2 }
       }
@@ -438,7 +438,7 @@ Keep the visible `HH:MM` message stamps but omit the date-only assistant footer 
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "showDate": false
       }
@@ -455,7 +455,7 @@ Keep the package installed but disable both parts:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.3",
       "options": {
         "enabled": false,
         "server": { "enabled": false }

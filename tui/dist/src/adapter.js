@@ -653,7 +653,7 @@ export function createAdapter(deps) {
             store.userStamped.add(leaf);
             return true;
         }
-        const time = formatClock(ms, "24", false);
+        const time = formatClock(ms, config.hourFormat, false);
         const measuredWidth = nodeLayoutWidth(row) || nodeLayoutWidth(leaf);
         if (measuredWidth > 0) {
             store.userWidth = measuredWidth;
@@ -677,7 +677,7 @@ export function createAdapter(deps) {
         store.texts.set(key, value);
         return true;
     };
-    const applyInlineAssistant = (root, sessionID, message, messageRow, now) => {
+    const applyInlineAssistant = (root, sessionID, message, messageRow, config, now) => {
         if (!renderer || messageRow === null) {
             return true;
         }
@@ -717,7 +717,7 @@ export function createAdapter(deps) {
         if (ms === null) {
             return true;
         }
-        const time = formatClock(ms, "24", false);
+        const time = formatClock(ms, config.hourFormat, false);
         const measuredWidth = nodeLayoutWidth(parentRow) || nodeLayoutWidth(targets[0].leaf) || nodeLayoutWidth(messageRow);
         const cachedWidth = Number.isFinite(store.userWidth) && store.userWidth > 0 ? store.userWidth : 0;
         const width = measuredWidth || cachedWidth;
@@ -774,7 +774,7 @@ export function createAdapter(deps) {
             }
             return true;
         }
-        applyInlineAssistant(root, sessionID, message, messageRow, now);
+        applyInlineAssistant(root, sessionID, message, messageRow, config, now);
         const footerLeaf = footerLeafForMessage(root, parentMap, messageRow, message, messages);
         if (footerLeaf === null) {
             return true;
