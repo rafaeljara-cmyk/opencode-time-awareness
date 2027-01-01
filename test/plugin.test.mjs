@@ -10,6 +10,7 @@ function makeCtx(options = {}) {
   const hooks = {}
   const storage = new Map()
   const queue = []
+  const syntheticCalls = []
   let waiter = null
   let messageSeq = 0
   const ctx = {
@@ -21,7 +22,10 @@ function makeCtx(options = {}) {
       },
       get: async ({ sessionID }) => ({ id: sessionID }),
       context: async () => ctx._context ?? [],
-      synthetic: async () => ({ id: `inbox-${++messageSeq}` }),
+      synthetic: async (payload) => {
+        syntheticCalls.push(payload)
+        return { id: `inbox-${++messageSeq}` }
+      },
     },
     storage: {
       get: async (key) => storage.get(key),
@@ -69,7 +73,7 @@ function makeCtx(options = {}) {
       queue.push(event)
     }
   }
-  return { ctx, hooks, pushEvent }
+  return { ctx, hooks, pushEvent, syntheticCalls }
 }
 
 function resetRuntime() {
@@ -82,7 +86,7 @@ function resetRuntime() {
   for (const map of [
     runtime.active,
     runtime.lastUserMessageAt,
-    runtime.endedTurns,
+    runtime.turnTokens,
     runtime.lastPromptAt,
     runtime.lastAssistantResponseAt,
     runtime.contexts,
@@ -109,52 +113,27 @@ async function waitFor(predicate, attempts = 50) {
   throw new Error("condition was not met")
 }
 
-test("checkpoint tags land once per five-minute bucket on the latest user message", async () => {
-  const { ctx, hooks } = makeCtx()
+test("active-turn checkpoint uses steer delivery without resuming a new turn", async () => {
+  const { ctx, hooks, syntheticCalls } = makeCtx()
   const cleanup = await plugin.setup(ctx)
   try {
     const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
     Date.now = () => startedAt
-    const prompt = { sessionID: "s-basic", metadata: {} }
+    const prompt = { sessionID: "s-active", metadata: {} }
     await hooks.prompt(prompt)
-    assert.equal(prompt.metadata.timeAwarenessSentAt, startedAt)
-    await hooks.context({
-      sessionID: "s-basic",
-      messages: [{ id: "m1", role: "user", text: "work", metadata: { ...prompt.metadata } }],
-    })
+    assert.ok(prompt.metadata.timeAwarenessTurn)
     const runtime = globalThis[RUNTIME_KEY]
 
     Date.now = () => startedAt + 5 * 60 * 1000
-    await runtime.send("s-basic", ctx)
-    const first = {
-      id: "m1",
-      role: "user",
-      text: "work",
-      metadata: { ...prompt.metadata },
-    }
-    await hooks.context({ sessionID: "s-basic", messages: [first] })
-    assert.match(first.text, /<t>10:00<\/t> <checkpoint>5m<\/checkpoint>$/)
-
-    await runtime.send("s-basic", ctx)
-    const sameBucket = {
-      id: "m1",
-      role: "user",
-      text: "work",
-      metadata: { ...prompt.metadata },
-    }
-    await hooks.context({ sessionID: "s-basic", messages: [sameBucket] })
-    assert.doesNotMatch(sameBucket.text, /<checkpoint>/)
-
-    Date.now = () => startedAt + 10 * 60 * 1000
-    await runtime.send("s-basic", ctx)
-    const second = {
-      id: "m1",
-      role: "user",
-      text: "work",
-      metadata: { ...prompt.metadata },
-    }
-    await hooks.context({ sessionID: "s-basic", messages: [second] })
-    assert.match(second.text, /<checkpoint>10m<\/checkpoint>$/)
+    await runtime.send("s-active", ctx)
+    assert.equal(syntheticCalls.length, 1)
+    const call = syntheticCalls[0]
+    assert.equal(call.delivery, "steer")
+    assert.equal(call.resume, false)
+    assert.equal(call.metadata.source, "time-awareness")
+    assert.equal(call.metadata.bucket, 1)
+    assert.equal(call.metadata.timeAwarenessTurn, prompt.metadata.timeAwarenessTurn)
+    assert.match(call.text, /<checkpoint>5m<\/checkpoint>/)
   } finally {
     await cleanup()
     resetRuntime()
@@ -162,36 +141,60 @@ test("checkpoint tags land once per five-minute bucket on the latest user messag
   }
 })
 
-test("checkpoints still reach the model after context compaction", async () => {
+test("stale checkpoint synthetic after a newer user message is removed from context", async () => {
   const { ctx, hooks } = makeCtx()
   const cleanup = await plugin.setup(ctx)
   try {
-    const startedAt = new Date(2026, 0, 15, 11, 0, 0).getTime()
-    Date.now = () => startedAt
-    const prompt = { sessionID: "s-compaction", metadata: {} }
-    await hooks.prompt(prompt)
-    const runtime = globalThis[RUNTIME_KEY]
+    const firstAt = new Date(2026, 0, 15, 11, 0, 0).getTime()
+    Date.now = () => firstAt
+    const firstPrompt = { sessionID: "s-stale", metadata: {} }
+    await hooks.prompt(firstPrompt)
+    const firstToken = firstPrompt.metadata.timeAwarenessTurn
+    assert.ok(firstToken)
 
-    Date.now = () => startedAt + 10 * 60 * 1000
-    await runtime.send("s-compaction", ctx)
-    const summary = {
-      role: "user",
-      text: "<conversation-checkpoint>Earlier summary</conversation-checkpoint>",
-      metadata: { keepID: "msg_previous" },
-    }
-    await hooks.context({
-      sessionID: "s-compaction",
-      messages: [summary, { role: "assistant", text: "" }],
-    })
-    assert.match(summary.text, /<checkpoint>10m<\/checkpoint>$/)
+    const secondAt = firstAt + 6 * 60 * 1000
+    Date.now = () => secondAt
+    const secondPrompt = { sessionID: "s-stale", metadata: {} }
+    await hooks.prompt(secondPrompt)
+    const secondToken = secondPrompt.metadata.timeAwarenessTurn
+    assert.notEqual(secondToken, firstToken)
 
-    const fresh = {
+    const oldCheckpoint = {
+      id: "synthetic-old",
       role: "user",
-      text: "<conversation-checkpoint>Fresh summary</conversation-checkpoint>",
-      metadata: {},
+      text: "<checkpoint>5m</checkpoint>",
+      metadata: {
+        source: "time-awareness",
+        bucket: 1,
+        startedAt: firstAt,
+        timeAwarenessTurn: firstToken,
+      },
     }
-    await hooks.context({ sessionID: "s-compaction", messages: [fresh] })
-    assert.doesNotMatch(fresh.text, /<checkpoint>/)
+    const currentCheckpoint = {
+      id: "synthetic-current",
+      role: "user",
+      text: "<checkpoint>5m</checkpoint>",
+      metadata: {
+        source: "time-awareness",
+        bucket: 1,
+        startedAt: secondAt,
+        timeAwarenessTurn: secondToken,
+      },
+    }
+    const currentUser = {
+      id: "user-2",
+      role: "user",
+      text: "new work",
+      metadata: {
+        timeAwarenessSentAt: secondAt,
+        timeAwarenessTurn: secondToken,
+      },
+    }
+    const messages = [oldCheckpoint, currentCheckpoint, currentUser]
+    await hooks.context({ sessionID: "s-stale", messages })
+    assert.equal(messages.includes(oldCheckpoint), false)
+    assert.equal(messages.includes(currentCheckpoint), true)
+    assert.equal(messages.includes(currentUser), true)
   } finally {
     await cleanup()
     resetRuntime()
@@ -199,113 +202,69 @@ test("checkpoints still reach the model after context compaction", async () => {
   }
 })
 
-test("a checkpoint is recovered after plugin reload mid-turn", async () => {
-  const first = makeCtx()
-  const firstCleanup = await plugin.setup(first.ctx)
-  const startedAt = new Date(2026, 0, 15, 12, 0, 0).getTime()
+test("stale checkpoint is filtered even when visible context tags are disabled", async () => {
+  const { ctx, hooks } = makeCtx({ context: false, checkpoints: { enabled: true } })
+  const cleanup = await plugin.setup(ctx)
   try {
-    Date.now = () => startedAt
-    await first.hooks.prompt({ sessionID: "s-reload", metadata: {} })
-  } finally {
-    await firstCleanup()
-    resetRuntime()
-  }
+    assert.equal(typeof hooks.context, "function")
+    const firstAt = new Date(2026, 0, 15, 12, 0, 0).getTime()
+    Date.now = () => firstAt
+    const firstPrompt = { sessionID: "s-filter", metadata: {} }
+    await hooks.prompt(firstPrompt)
 
-  const second = makeCtx()
-  const secondCleanup = await plugin.setup(second.ctx)
-  try {
-    Date.now = () => startedAt + 5 * 60 * 1000
-    const message = {
-      id: "m-reload",
-      role: "user",
-      text: "work",
-      metadata: { timeAwarenessSentAt: startedAt },
-    }
-    await second.hooks.context({ sessionID: "s-reload", messages: [message] })
-    assert.match(message.text, /<checkpoint>5m<\/checkpoint>$/)
-  } finally {
-    await secondCleanup()
-    resetRuntime()
-    Date.now = realNow
-  }
-})
+    const secondAt = firstAt + 6 * 60 * 1000
+    Date.now = () => secondAt
+    const secondPrompt = { sessionID: "s-filter", metadata: {} }
+    await hooks.prompt(secondPrompt)
 
-test("plugin reloads keep the 10-minute checkpoint bucket schedule", async () => {
-  const first = makeCtx()
-  const firstCleanup = await plugin.setup(first.ctx)
-  const startedAt = new Date(2026, 0, 15, 14, 0, 0).getTime()
-  try {
-    Date.now = () => startedAt
-    const prompt = { sessionID: "s-reload-bucket", metadata: {} }
-    await first.hooks.prompt(prompt)
-    await first.hooks.context({
-      sessionID: "s-reload-bucket",
-      messages: [{ id: "m-bucket", role: "user", text: "work", metadata: { ...prompt.metadata } }],
-    })
-    const runtime = globalThis[RUNTIME_KEY]
-    Date.now = () => startedAt + 5 * 60 * 1000
-    await runtime.send("s-reload-bucket", first.ctx)
-    const firstMessage = {
-      id: "m-bucket",
+    const oldCheckpoint = {
+      id: "synthetic-old",
       role: "user",
-      text: "work",
-      metadata: { ...prompt.metadata },
+      text: "<checkpoint>5m</checkpoint>",
+      metadata: {
+        source: "time-awareness",
+        bucket: 1,
+        startedAt: firstAt,
+        timeAwarenessTurn: firstPrompt.metadata.timeAwarenessTurn,
+      },
     }
-    await first.hooks.context({ sessionID: "s-reload-bucket", messages: [firstMessage] })
-    assert.match(firstMessage.text, /<checkpoint>5m<\/checkpoint>$/)
-  } finally {
-    await firstCleanup()
-  }
-
-  const second = makeCtx()
-  const secondCleanup = await plugin.setup(second.ctx)
-  try {
-    Date.now = () => startedAt + 10 * 60 * 1000
-    const nextMessage = {
-      id: "m-bucket",
+    const newUser = {
+      id: "user-new",
       role: "user",
-      text: "work",
-      metadata: { timeAwarenessSentAt: startedAt },
+      text: "hello",
+      metadata: {
+        timeAwarenessSentAt: secondAt,
+        timeAwarenessTurn: secondPrompt.metadata.timeAwarenessTurn,
+      },
     }
-    await second.hooks.context({
-      sessionID: "s-reload-bucket",
-      messages: [nextMessage],
-    })
-    assert.match(nextMessage.text, /<checkpoint>10m<\/checkpoint>$/)
-    assert.doesNotMatch(nextMessage.text, /<checkpoint>5m<\/checkpoint>/)
+    const messages = [oldCheckpoint, newUser]
+    await hooks.context({ sessionID: "s-filter", messages })
+    assert.equal(messages.includes(oldCheckpoint), false)
+    assert.equal(messages.includes(newUser), true)
+    assert.equal(newUser.text, "hello")
   } finally {
-    await secondCleanup()
+    await cleanup()
     resetRuntime()
     Date.now = realNow
   }
 })
 
-test("ended turns do not deliver checkpoints on later synthetic context calls", async () => {
-  const { ctx, hooks, pushEvent } = makeCtx()
+test("ended turns do not send checkpoints after execution finishes", async () => {
+  const { ctx, hooks, pushEvent, syntheticCalls } = makeCtx()
   const cleanup = await plugin.setup(ctx)
   try {
     const startedAt = new Date(2026, 0, 15, 13, 0, 0).getTime()
     Date.now = () => startedAt
-    const prompt = { sessionID: "s-ended", metadata: {} }
-    await hooks.prompt(prompt)
+    await hooks.prompt({ sessionID: "s-ended", metadata: {} })
     const runtime = globalThis[RUNTIME_KEY]
     await waitFor(() => runtime.active.has("s-ended"))
 
-    pushEvent({
-      type: "session.execution.succeeded",
-      data: { sessionID: "s-ended" },
-    })
+    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-ended" } })
     await waitFor(() => !runtime.active.has("s-ended"))
 
     Date.now = () => startedAt + 10 * 60 * 1000
-    const message = {
-      id: "m-ended",
-      role: "user",
-      text: "work",
-      metadata: { timeAwarenessSentAt: startedAt },
-    }
-    await hooks.context({ sessionID: "s-ended", messages: [message] })
-    assert.doesNotMatch(message.text, /<checkpoint>/)
+    await runtime.send("s-ended", ctx)
+    assert.equal(syntheticCalls.length, 0)
   } finally {
     await cleanup()
     resetRuntime()
