@@ -23,6 +23,11 @@ interface CheckpointState {
   startedAt: number
   lastNoticeAt: number
   pendingInboxID?: string
+  pendingCheckpoint?: {
+    text: string
+    bucket: number
+    startedAt: number
+  }
 }
 
 interface CheckpointRuntime {
@@ -224,7 +229,7 @@ export default Plugin.define({
 
     const sendCheckpoint = async (sessionID: string, activeCtx: any) => {
       const state = active.get(sessionID)
-      if (!state || state.pendingInboxID) return
+      if (!state || state.pendingInboxID || state.pendingCheckpoint) return
       try {
         const session = await activeCtx.session.get({ sessionID })
         if (session.parentID) {
@@ -248,13 +253,18 @@ export default Plugin.define({
       }
       runtime.sending.add(claimKey)
       try {
+        const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
+        const minutes = Math.max(1, bucket) * checkpointMinutes
+        const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
+        const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
         try {
           const messages = await activeCtx.session.context({ sessionID })
           const alreadySent = messages.some(
             (message: any) =>
-              CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
-              Number(message?.metadata?.bucket) === bucket &&
-              Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000,
+              (CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
+                Number(message?.metadata?.bucket) === bucket &&
+                Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000) ||
+              (message?.role === "user" && contextText(message).includes(text)),
           )
           if (alreadySent) {
             checkpointClaims.add(claimKey)
@@ -265,23 +275,10 @@ export default Plugin.define({
           // If history cannot be read, continue with the in-memory claim.
         }
         checkpointClaims.add(claimKey)
-        const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
-        const minutes = Math.max(1, bucket) * checkpointMinutes
-        const minutesText = Number.isInteger(minutes) ? String(minutes) : String(Number(minutes.toFixed(2)))
-        const text = `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
-        const inbox = await activeCtx.session.synthetic({
-          sessionID,
-          text,
-          delivery: "steer",
-          resume: true,
-          metadata: {
-            source: "time-awareness",
-            elapsedMs: elapsed,
-            startedAt,
-            bucket,
-          },
-        })
-        state.pendingInboxID = inbox.id
+        // Keep the checkpoint on the active turn state and inject it into the
+        // latest user context on the next model call. If the turn ends first,
+        // stopSession deletes it so no checkpoint appears after the turn.
+        state.pendingCheckpoint = { text, bucket, startedAt }
         state.lastNoticeAt = now
       } catch {
         checkpointClaims.delete(claimKey)
@@ -640,10 +637,23 @@ export default Plugin.define({
 
     const deliveryCache = new Map<string, number>()
     const contextRegistration =
-      contextEnabled || eventsEnabled
+      contextEnabled || checkpointsEnabled || eventsEnabled
         ? await ctx.session.hook("context", async (event) => {
             try {
               const messages = event.messages as any[]
+              let latestUserIndex = -1
+              for (let index = messages.length - 1; index >= 0; index -= 1) {
+                const candidate = messages[index]
+                const candidateSentAt = candidate?.metadata?.timeAwarenessSentAt
+                if (
+                  candidate?.role === "user" &&
+                  typeof candidateSentAt === "number" &&
+                  candidateSentAt > 0
+                ) {
+                  latestUserIndex = index
+                  break
+                }
+              }
               for (let index = 0; index < messages.length; index += 1) {
                 const message = messages[index]
                 const metadata = message?.metadata
@@ -654,11 +664,11 @@ export default Plugin.define({
                 if (!(sentAt > 0)) continue
                 const text = contextText(message)
                 let suffix = ""
+                const eventSessionID =
+                  typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
+                const sessionID =
+                  eventSessionID || String(message?.sessionID ?? message?.session_id ?? "")
                 if (contextEnabled && !text.includes("<t>") && !text.includes("<time>")) {
-                  const eventSessionID =
-                    typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
-                  const sessionID =
-                    eventSessionID || String(message?.sessionID ?? message?.session_id ?? "")
                   const now = new Date(sentAt)
                   const previous = lastStampBySession.get(sessionID)
                   const tag = timeTag(now, previous)
@@ -709,6 +719,17 @@ export default Plugin.define({
                   const prompt =
                     typeof entry.prompt === "string" ? entry.prompt.trim() : ""
                   suffix += ` ${tag}${prompt ? ` ${prompt}` : ""}`
+                }
+                if (index === latestUserIndex && checkpointsEnabled) {
+                  const activeState = active.get(sessionID)
+                  const pendingCheckpoint = activeState?.pendingCheckpoint
+                  if (activeState && pendingCheckpoint) {
+                    if (!text.includes(pendingCheckpoint.text) && !suffix.includes(pendingCheckpoint.text)) {
+                      suffix += ` ${pendingCheckpoint.text}`
+                    }
+                    activeState.pendingCheckpoint = undefined
+                    activeState.lastNoticeAt = Date.now()
+                  }
                 }
                 if (suffix.trim()) appendContextText(message, suffix)
               }
