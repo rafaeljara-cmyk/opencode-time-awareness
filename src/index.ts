@@ -99,7 +99,14 @@ function localOffset(now: Date): string {
 }
 
 function localClock(now: Date): string {
-  return `${pad2(now.getHours())}:${pad2(now.getMinutes())}`
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(now)
+  } catch {
+    return `${pad2(now.getHours())}:${pad2(now.getMinutes())}`
+  }
 }
 
 function timeTag(now: Date, previous?: { day: string; offset: string }): string {

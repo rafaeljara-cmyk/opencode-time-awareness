@@ -11,6 +11,22 @@ test("formatClock renders 24-hour clocks", () => {
   assert.equal(formatClock(sample.getTime(), "24", true, options), "14:05:00")
 })
 
+test("formatClock follows the system locale format by default", () => {
+  const timestamp = sample.getTime()
+  assert.equal(
+    formatClock(timestamp, "locale", false, { locale: "en-US", timeZone: "UTC" }),
+    "2:05 PM",
+  )
+  assert.equal(
+    formatClock(timestamp, "locale", false, { locale: "en-GB", timeZone: "UTC" }),
+    "14:05",
+  )
+  assert.equal(
+    formatClock(timestamp, "locale", true, { locale: "en-US", timeZone: "UTC" }),
+    "2:05:00 PM",
+  )
+})
+
 test("formatTimestamp renders weekday, date, and clock", () => {
   const options = {
     locale: "en-US",

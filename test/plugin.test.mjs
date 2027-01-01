@@ -310,6 +310,33 @@ test("a new user prompt disarms the old turn and arms 5m from the new message", 
   }
 })
 
+test("hidden clock tag follows the system locale hour format", async () => {
+  const { ctx, hooks } = makeCtx()
+  const cleanup = await plugin.setup(ctx)
+  try {
+    const startedAt = new Date(2026, 0, 15, 14, 5, 0).getTime()
+    Date.now = () => startedAt
+    await hooks.prompt({ sessionID: "s-clock", metadata: {} })
+    const user = {
+      id: "user-clock",
+      role: "user",
+      sessionID: "s-clock",
+      text: "hello",
+      metadata: { timeAwarenessSentAt: startedAt },
+    }
+    await hooks.context({ sessionID: "s-clock", messages: [user] })
+    const expected = new Intl.DateTimeFormat(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(startedAt))
+    assert.equal(user.text.includes(`<t>${expected}</t>`), true)
+  } finally {
+    await cleanup()
+    resetRuntime()
+    Date.now = realNow
+  }
+})
+
 test("checkpoints are delivered even when visible context tags are disabled", async () => {
   useFakeTimeouts()
   const { ctx, hooks } = makeCtx({ context: false, checkpoints: { enabled: true } })

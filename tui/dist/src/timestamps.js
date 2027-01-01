@@ -79,6 +79,23 @@ export function formatDate(ms, options) {
     }
 }
 export function formatClock(ms, hourFormat, showSeconds, options = {}) {
+    if (hourFormat === "locale" || hourFormat === undefined) {
+        const fields = {
+            hour: "numeric",
+            minute: "2-digit",
+        };
+        if (showSeconds) {
+            fields.second = "2-digit";
+        }
+        const parts = formatParts(ms, options, fields);
+        const pick = (type) => parts.find((part) => part.type === type)?.value ?? "";
+        const values = [pick("hour"), pick("minute")];
+        if (showSeconds) {
+            values.push(pick("second"));
+        }
+        const dayPeriod = pick("dayPeriod");
+        return `${values.join(":")}${dayPeriod ? ` ${dayPeriod}` : ""}`;
+    }
     if (hourFormat === "12") {
         const fields = {
             hour: "numeric",

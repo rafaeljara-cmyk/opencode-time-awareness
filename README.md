@@ -53,7 +53,7 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
         "showDate": true,
         "showSeconds": false,
         "showSessionPanel": false,
-        "hourFormat": "24"
+        "hourFormat": "locale"
       }
     }
   ]
@@ -147,7 +147,7 @@ Example: a daily midnight event while a turn is active plus a once-per-day greet
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": {
           "events": [
@@ -218,7 +218,7 @@ With `onPrompt` left at its default `false`, the midnight event fires only once 
 | `showDate` | `true` | Include the weekday and date in the assistant footer stamp. The footer has no clock. |
 | `showSeconds` | `false` | Accepted for settings compatibility; visible message stamps stay `HH:MM`. |
 | `showSessionPanel` | `false` | Show the optional session timeline panel. |
-| `hourFormat` | `24` | Accepted for API and settings compatibility; visible message stamps stay 24-hour `HH:MM`. |
+| `hourFormat` | `locale` | Clock format: `locale` follows the system locale (may use 12-hour format), `24` forces 24-hour, or `12` forces 12-hour. |
 
 Assistant text messages, including the final message, get a right-aligned `HH:MM` below the text. The assistant footer shows only the weekday, short month, and day, for example `Mon, Jun 15`, with no clock. The legacy `dateFormat` and `datePattern` keys are accepted for settings compatibility but do not change the footer in this fork.
 
@@ -243,7 +243,7 @@ With this rule in place, the default plugin setup is enough. No checkpoint promp
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2"]
 }
 ```
 
@@ -257,7 +257,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": {
           "checkpoints": {
@@ -277,7 +277,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": {
           "checkpoints": {
@@ -297,7 +297,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": {
           "checkpoints": {
@@ -317,7 +317,7 @@ If the `AGENTS.md` rule is not enough, or if you want a specific behavior for on
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": {
           "checkpoints": {
@@ -339,7 +339,7 @@ No options are needed. The model gets hidden `<t>HH:MM</t>` clocks, compact queu
 
 ```jsonc
 {
-  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1"]
+  "plugins": ["github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2"]
 }
 ```
 
@@ -351,7 +351,7 @@ Keep hidden time context for the model, but turn off visible timestamps and chec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "enabled": false,
         "server": { "checkpoints": { "enabled": false } }
@@ -369,7 +369,7 @@ Useful for long builds or audits where five-minute updates are too frequent:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": { "checkpoints": { "intervalMinutes": 10 } }
       }
@@ -386,7 +386,7 @@ Show local times in the TUI without adding hidden time tags or checkpoints to mo
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": { "enabled": false }
       }
@@ -403,7 +403,7 @@ Keep the model aware of time and checkpoints, but hide all visible TUI timestamp
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "enabled": false,
         "server": { "enabled": true }
@@ -421,7 +421,7 @@ By default `<got>+Ns</got>` is only added when a message waits at least five sec
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "server": { "queueWaitSeconds": 2 }
       }
@@ -438,7 +438,7 @@ Keep the visible `HH:MM` message stamps but omit the date-only assistant footer 
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "showDate": false
       }
@@ -455,7 +455,7 @@ Keep the package installed but disable both parts:
 {
   "plugins": [
     {
-      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.1",
+      "package": "github:rafaeljara-cmyk/opencode-time-awareness#v0.5.2",
       "options": {
         "enabled": false,
         "server": { "enabled": false }
@@ -471,9 +471,8 @@ In the TUI, `/timestamp` toggles visible timestamps immediately, and `/timestamp
 
 The server part attaches hidden minimal tags to user messages before each model call. Nothing is added to the visible transcript.
 
-- **Local clock.** A hidden suffix is attached to each user message:
-  `<t>09:30</t>`.
-  The date and UTC offset are added only when the day or offset changes, for example `<t>2026-06-16 00:02 +00:00</t>`.
+- **Local clock.** A hidden suffix is attached to each user message using the system locale hour format, for example `<t>9:30 AM</t>` in `en-US` or `<t>09:30</t>` in 24-hour locales.
+  The date and UTC offset are added only when the day or offset changes, for example `<t>2026-06-16 12:02 AM +00:00</t>`.
 - **Queue delay.** When delivery happens at least five seconds after the send time, a compact tag records only the delay:
   `<got>+12s</got>`.
   It tells the assistant the message may refer to stale work. Short waits add no tag.
@@ -488,7 +487,7 @@ The checkpoint text is a hidden context tag for the assistant, not a visible UI 
 The TUI part is a modified fork of
 [`opencode-message-timestamps`](https://github.com/alextanase24/opencode-message-timestamps).
 
-- **User messages:** a simple 24-hour `HH:MM` clock appears right-aligned below the message.
+- **User messages:** a local clock appears right-aligned below the message, using the system locale format by default (for example `7:27 PM` in `en-US` or `19:27` in 24-hour locales).
 - **Assistant text messages:** every assistant message with text, including the final one, gets a right-aligned `HH:MM` stamp below its text. Thought and command-only rows are not stamped.
 - **Assistant footer:** the footer keeps a date-only stamp after the model, elapsed time, and tokens-per-second metadata, for example:
   `Build · model · Mon, Jun 15 · elapsed · tok/s`.
@@ -512,11 +511,11 @@ Settings are stored in `message-timestamps.json` next to `cli.json` (normally `~
   "showSessionPanel": false,
   "dateFormat": "custom",
   "datePattern": "MMM DD",
-  "hourFormat": "24"
+  "hourFormat": "locale"
 }
 ```
 
-User message clocks and assistant message clocks are always a simple 24-hour `HH:MM`; `showDate` controls the date-only assistant footer. Invalid or missing settings fall back to the defaults.
+User message clocks and assistant message clocks follow the system locale hour format by default; `hourFormat` can force `24` or `12`. `showDate` controls the date-only assistant footer. Invalid or missing settings fall back to the defaults.
 
 ## Development
 

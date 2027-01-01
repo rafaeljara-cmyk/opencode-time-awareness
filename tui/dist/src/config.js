@@ -9,7 +9,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     panelCollapsed: false,
     dateFormat: "custom",
     datePattern: "MMM DD",
-    hourFormat: "24",
+    hourFormat: "locale",
 });
 const BOOLEAN_KEYS = [
     "enabled",
