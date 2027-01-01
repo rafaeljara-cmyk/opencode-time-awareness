@@ -34,6 +34,7 @@ interface CheckpointRuntime {
   timer: ReturnType<typeof setInterval> | null
   active: Map<string, CheckpointState>
   lastUserMessageAt: Map<string, number>
+  endedTurns: Map<string, number>
   lastPromptAt: Map<string, number>
   lastAssistantResponseAt: Map<string, number>
   claims: Set<string>
@@ -53,6 +54,7 @@ function checkpointRuntime(): CheckpointRuntime {
       timer: null,
       active: new Map(),
       lastUserMessageAt: new Map(),
+      endedTurns: new Map(),
       lastPromptAt: new Map(),
       lastAssistantResponseAt: new Map(),
       claims: new Set(),
@@ -65,6 +67,7 @@ function checkpointRuntime(): CheckpointRuntime {
     }
     host[RUNTIME_KEY] = runtime
   }
+  if (!runtime.endedTurns) runtime.endedTurns = new Map()
   if (!runtime.lastPromptAt) runtime.lastPromptAt = new Map()
   if (!runtime.lastAssistantResponseAt) runtime.lastAssistantResponseAt = new Map()
   if (!runtime.eventClaims) runtime.eventClaims = new Set()
@@ -205,6 +208,7 @@ export default Plugin.define({
     runtime.ctx = ctx
     const active = runtime.active
     const lastUserMessageAt = runtime.lastUserMessageAt
+    const endedTurns = runtime.endedTurns
     const lastPromptAtMemory = runtime.lastPromptAt
     const lastAssistantResponseAt = runtime.lastAssistantResponseAt
     const checkpointClaims = runtime.claims
@@ -491,6 +495,7 @@ export default Plugin.define({
         const now = Date.now()
         const nowDate = new Date(now)
         if (trackActive) {
+          endedTurns.delete(event.sessionID)
           lastUserMessageAt.set(event.sessionID, now)
           active.set(event.sessionID, { startedAt: now, lastNoticeAt: now })
           ensureTimer()
@@ -653,18 +658,34 @@ export default Plugin.define({
             try {
               const messages = event.messages as any[]
               let latestUserIndex = -1
+              let latestUserSentAt = 0
+              let fallbackUserIndex = -1
               for (let index = messages.length - 1; index >= 0; index -= 1) {
                 const candidate = messages[index]
-                const candidateSentAt = candidate?.metadata?.timeAwarenessSentAt
-                if (
-                  candidate?.role === "user" &&
-                  typeof candidateSentAt === "number" &&
-                  candidateSentAt > 0
-                ) {
+                if (candidate?.role !== "user") continue
+                if (fallbackUserIndex < 0) fallbackUserIndex = index
+                const candidateSentAt = Number(candidate?.metadata?.timeAwarenessSentAt)
+                if (Number.isFinite(candidateSentAt) && candidateSentAt > 0) {
                   latestUserIndex = index
+                  latestUserSentAt = candidateSentAt
                   break
                 }
               }
+              const eventSessionID =
+                typeof (event as any).sessionID === "string"
+                  ? (event as any).sessionID
+                  : typeof (event as any).session_id === "string"
+                    ? (event as any).session_id
+                    : ""
+              const messageSessionID = (index: number): string =>
+                String(messages[index]?.sessionID ?? messages[index]?.session_id ?? "")
+              const sessionID =
+                eventSessionID ||
+                (latestUserIndex >= 0
+                  ? messageSessionID(latestUserIndex)
+                  : fallbackUserIndex >= 0
+                    ? messageSessionID(fallbackUserIndex)
+                    : "")
               for (let index = 0; index < messages.length; index += 1) {
                 const message = messages[index]
                 const metadata = message?.metadata
@@ -675,10 +696,6 @@ export default Plugin.define({
                 if (!(sentAt > 0)) continue
                 const text = contextText(message)
                 let suffix = ""
-                const eventSessionID =
-                  typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
-                const sessionID =
-                  eventSessionID || String(message?.sessionID ?? message?.session_id ?? "")
                 if (contextEnabled && !text.includes("<t>") && !text.includes("<time>")) {
                   const now = new Date(sentAt)
                   const previous = lastStampBySession.get(sessionID)
@@ -731,18 +748,37 @@ export default Plugin.define({
                     typeof entry.prompt === "string" ? entry.prompt.trim() : ""
                   suffix += ` ${tag}${prompt ? ` ${prompt}` : ""}`
                 }
-                if (index === latestUserIndex && checkpointsEnabled) {
-                  const activeState = active.get(sessionID)
-                  const pendingCheckpoint = activeState?.pendingCheckpoint
-                  if (activeState && pendingCheckpoint) {
-                    if (!text.includes(pendingCheckpoint.text) && !suffix.includes(pendingCheckpoint.text)) {
-                      suffix += ` ${pendingCheckpoint.text}`
-                    }
-                    activeState.pendingCheckpoint = undefined
-                    activeState.lastNoticeAt = Date.now()
-                  }
-                }
                 if (suffix.trim()) appendContextText(message, suffix)
+              }
+              if (checkpointsEnabled && sessionID) {
+                let activeState = active.get(sessionID)
+                if (
+                  !activeState &&
+                  latestUserIndex >= 0 &&
+                  latestUserSentAt > (endedTurns.get(sessionID) ?? 0)
+                ) {
+                  activeState = {
+                    startedAt: latestUserSentAt,
+                    lastNoticeAt: latestUserSentAt,
+                  }
+                  active.set(sessionID, activeState)
+                  lastUserMessageAt.set(sessionID, latestUserSentAt)
+                  ensureTimer()
+                  await sendCheckpoint(sessionID, ctx)
+                  activeState = active.get(sessionID) ?? activeState
+                }
+                if (activeState) ensureTimer()
+                const pendingCheckpoint = activeState?.pendingCheckpoint
+                const targetIndex =
+                  latestUserIndex >= 0 ? latestUserIndex : fallbackUserIndex
+                if (activeState && pendingCheckpoint && targetIndex >= 0) {
+                  const target = messages[targetIndex]
+                  if (!contextText(target).includes(pendingCheckpoint.text)) {
+                    appendContextText(target, ` ${pendingCheckpoint.text}`)
+                  }
+                  activeState.pendingCheckpoint = undefined
+                  activeState.lastNoticeAt = Date.now()
+                }
               }
             } catch {
               // Never block a model call when delivery timing is unavailable.
@@ -751,6 +787,11 @@ export default Plugin.define({
         : null
 
     const stopSession = (sessionID: string) => {
+      const state = active.get(sessionID)
+      const endedAt = lastUserMessageAt.get(sessionID) ?? state?.startedAt
+      if (endedAt && endedAt > 0) {
+        endedTurns.set(sessionID, Math.max(endedTurns.get(sessionID) ?? 0, endedAt))
+      }
       active.delete(sessionID)
       lastUserMessageAt.delete(sessionID)
       for (const key of checkpointClaims) {
