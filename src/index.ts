@@ -435,6 +435,7 @@ export default Plugin.define({
       }
     }
     runtime.send = processActiveSession
+    if (trackActive && active.size > 0) ensureTimer()
 
     const latestHistoryPromptAt = async (sessionID: string): Promise<number> => {
       try {
@@ -767,7 +768,13 @@ export default Plugin.define({
                   await sendCheckpoint(sessionID, ctx)
                   activeState = active.get(sessionID) ?? activeState
                 }
-                if (activeState) ensureTimer()
+                if (activeState) {
+                  ensureTimer()
+                  if (!activeState.pendingCheckpoint) {
+                    await sendCheckpoint(sessionID, ctx)
+                    activeState = active.get(sessionID) ?? activeState
+                  }
+                }
                 const pendingCheckpoint = activeState?.pendingCheckpoint
                 const targetIndex =
                   latestUserIndex >= 0 ? latestUserIndex : fallbackUserIndex
@@ -880,14 +887,6 @@ export default Plugin.define({
       }
       if (runtime.contexts.size === 0) {
         stopTimer()
-        runtime.active.clear()
-        runtime.lastUserMessageAt.clear()
-        runtime.lastPromptAt.clear()
-        runtime.lastAssistantResponseAt.clear()
-        runtime.claims.clear()
-        runtime.sending.clear()
-        runtime.eventClaims.clear()
-        runtime.eventSending.clear()
         runtime.send = null
       }
     }
