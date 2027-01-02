@@ -378,13 +378,15 @@ export default Plugin.define({
       }
     }
 
-    const checkpointTextFor = (bucket: number): string => {
+    const checkpointTextFor = (bucket: number, queueMs = 0): string => {
       const reinforcement = checkpointPrompt ? ` ${checkpointPrompt}` : ""
       const minutes = Math.max(1, bucket) * checkpointMinutes
       const minutesText = Number.isInteger(minutes)
         ? String(minutes)
         : String(Number(minutes.toFixed(2)))
-      return `<checkpoint>${minutesText}m</checkpoint>${reinforcement}`
+      const queueTag =
+        queueWaitMs > 0 && queueMs >= queueWaitMs ? ` <got>+${formatGap(queueMs)}</got>` : ""
+      return `<checkpoint>${minutesText}m</checkpoint>${queueTag}${reinforcement}`
     }
 
     const stopSession = (sessionID: string) => {
@@ -1000,17 +1002,22 @@ export default Plugin.define({
                 const activeState = eventSessionID ? active.get(eventSessionID) : undefined
                 const pending = activeState?.pendingCheckpoint
                 if (activeState && pending) {
+                  const now = Date.now()
+                  const dueAt = pending.startedAt + pending.bucket * checkpointMs
+                  const queueMs = Math.max(0, now - dueAt)
+                  const text = checkpointTextFor(pending.bucket, queueMs)
                   messages.push({
                     role: "user",
-                    content: [{ type: "text", text: pending.text }],
+                    content: [{ type: "text", text }],
                     metadata: {
                       source: "time-awareness",
                       bucket: pending.bucket,
                       startedAt: pending.startedAt,
+                      ...(queueMs >= queueWaitMs && queueWaitMs > 0 ? { queueMs } : {}),
                     },
                   })
                   activeState.pendingCheckpoint = undefined
-                  activeState.lastNoticeAt = Date.now()
+                  activeState.lastNoticeAt = now
                 }
               }
             } catch {

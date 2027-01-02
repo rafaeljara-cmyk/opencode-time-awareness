@@ -637,3 +637,71 @@ test("restart inbox notice restores timing from the last user message", async ()
     Date.now = realNow
   }
 })
+
+test("delayed checkpoint includes its queue wait in a got tag", async () => {
+  useFakeTimeouts()
+  const { ctx, hooks } = makeCtx()
+  const cleanup = await plugin.setup(ctx)
+  try {
+    const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+    Date.now = () => startedAt
+    await hooks.prompt({ sessionID: "s-delayed-cp", metadata: {} })
+    Date.now = () => startedAt + 5 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
+    const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-delayed-cp")
+    await waitFor(() => state.pendingCheckpoint !== undefined)
+    assert.equal(state.pendingCheckpoint.text, "<checkpoint>5m</checkpoint>")
+    Date.now = () => startedAt + 19 * 60 * 1000
+    const messages = [
+      {
+        id: "user-delayed-cp",
+        role: "user",
+        sessionID: "s-delayed-cp",
+        text: "work",
+        metadata: { timeAwarenessSentAt: startedAt },
+      },
+    ]
+    await hooks.context({ sessionID: "s-delayed-cp", messages })
+    assert.equal(messages.length, 2)
+    assert.equal(messages[1].content[0].text, "<checkpoint>5m</checkpoint> <got>+14m</got>")
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})
+
+test("each queued user message receives its own got delay", async () => {
+  const { ctx, hooks } = makeCtx()
+  const cleanup = await plugin.setup(ctx)
+  try {
+    const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+    Date.now = () => startedAt + 20 * 60 * 1000
+    const first = {
+      id: "queued-1",
+      role: "user",
+      type: "user",
+      sessionID: "s-queued-tags",
+      text: "first message",
+      metadata: { timeAwarenessSentAt: startedAt },
+    }
+    const second = {
+      id: "queued-2",
+      role: "user",
+      type: "user",
+      sessionID: "s-queued-tags",
+      text: "second message",
+      metadata: { timeAwarenessSentAt: startedAt + 5 * 60 * 1000 },
+    }
+    const messages = [first, second]
+    await hooks.context({ sessionID: "s-queued-tags", messages })
+    assert.match(first.text, /<got>\+20m<\/got>/)
+    assert.match(second.text, /<got>\+15m<\/got>/)
+  } finally {
+    await cleanup()
+    resetRuntime()
+    Date.now = realNow
+  }
+})

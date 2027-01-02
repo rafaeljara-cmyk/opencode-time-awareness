@@ -74,6 +74,8 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
 
 After an OpenCode service restart, if a session is still running, the plugin restores the turn start time from the latest real user message and arms the next future checkpoint interval from that timestamp. It does not restart the checkpoint count at the restart time or replay missed past checkpoints.
 
+Checkpoints are delivered on the next model context. If delivery is delayed by a busy or queued session, the checkpoint message includes a `<got>+delay</got>` tag just like queued user messages, measuring the wait from the checkpoint's scheduled time to its delivery.
+
 Common examples:
 
 ```jsonc
