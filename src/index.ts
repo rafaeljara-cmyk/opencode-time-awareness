@@ -19,12 +19,6 @@ const DEFAULT_QUEUE_WAIT_SECONDS = 5
 const RUNTIME_KEY = Symbol.for("gridlery.time-awareness.checkpoint-runtime")
 const CHECKPOINT_SOURCES = new Set(["time-awareness", "gridlery.turn-checkpoint"])
 
-interface PendingCheckpoint {
-  text: string
-  bucket: number
-  startedAt: number
-}
-
 interface ArmedCheckpoint {
   bucket: number
   startedAt: number
@@ -37,8 +31,6 @@ interface CheckpointState {
   lastNoticeAt: number
   pendingInboxID?: string
   armedCheckpoint?: ArmedCheckpoint
-  pendingCheckpoints?: PendingCheckpoint[]
-  inspectingHistory?: boolean
 }
 
 interface CheckpointRuntime {
@@ -252,7 +244,6 @@ export default Plugin.define({
         clearTimeout(state.armedCheckpoint.timer)
         state.armedCheckpoint = undefined
       }
-      state.pendingCheckpoints = undefined
     }
 
     const checkpointTextFor = (bucket: number): string => {
@@ -334,7 +325,7 @@ export default Plugin.define({
       startedAt: number,
       activeCtx: any,
     ) => {
-      if (active.get(sessionID) !== state || !activeCtx) return
+      if (active.get(sessionID) !== state || !activeCtx || state.pendingInboxID) return
       const claimKey = `${sessionID}:${startedAt}:${bucket}`
       if (checkpointClaims.has(claimKey) || runtime.sending.has(claimKey)) return
       runtime.sending.add(claimKey)
@@ -350,47 +341,46 @@ export default Plugin.define({
         }
         if (active.get(sessionID) !== state) return
         const text = checkpointTextFor(bucket)
-        state.inspectingHistory = true
         try {
           const messages = (await activeCtx.session.context({ sessionID })) as any[]
-          const latestUserMessage = [...messages]
-            .reverse()
-            .find(
-              (message: any) =>
-                message?.role === "user" &&
-                typeof message?.metadata?.timeAwarenessSentAt === "number" &&
-                message.metadata.timeAwarenessSentAt > 0,
-            )
-          const alreadySent =
-            messages.some(
-              (message: any) =>
-                CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
-                Number(message?.metadata?.bucket) === bucket &&
-                Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000,
-            ) ||
-            (latestUserMessage &&
-              Math.abs(Number(latestUserMessage.metadata.timeAwarenessSentAt) - startedAt) <= 60_000 &&
-              contextText(latestUserMessage).includes(text))
+          const alreadySent = Array.isArray(messages) && messages.some(
+            (message: any) =>
+              CHECKPOINT_SOURCES.has(String(message?.metadata?.source ?? "")) &&
+              Number(message?.metadata?.bucket) === bucket &&
+              Math.abs(Number(message?.metadata?.startedAt) - startedAt) <= 60_000,
+          )
           if (alreadySent) {
-            if (active.get(sessionID) === state) checkpointClaims.add(claimKey)
+            if (active.get(sessionID) === state) {
+              checkpointClaims.add(claimKey)
+              state.lastNoticeAt = Date.now()
+            }
             return
           }
         } catch {
-          // If history cannot be read, still queue the due checkpoint.
-        } finally {
-          state.inspectingHistory = false
+          // If history cannot be read, still send the due checkpoint.
         }
         if (active.get(sessionID) !== state) return
         checkpointClaims.add(claimKey)
-        if (!state.pendingCheckpoints) state.pendingCheckpoints = []
-        if (
-          !state.pendingCheckpoints.some(
-            (item) => item.bucket === bucket && item.startedAt === startedAt,
-          )
-        ) {
-          state.pendingCheckpoints.push({ text, bucket, startedAt })
+        try {
+          const inbox = await activeCtx.session.synthetic({
+            sessionID,
+            text,
+            delivery: "steer",
+            resume: false,
+            metadata: {
+              source: "time-awareness",
+              elapsedMs: Date.now() - startedAt,
+              startedAt,
+              bucket,
+            },
+          })
+          if (active.get(sessionID) === state) {
+            state.pendingInboxID = inbox?.id
+            state.lastNoticeAt = Date.now()
+          }
+        } catch {
+          checkpointClaims.delete(claimKey)
         }
-        state.lastNoticeAt = Date.now()
       } finally {
         runtime.sending.delete(claimKey)
       }
@@ -740,17 +730,27 @@ export default Plugin.define({
         ? await ctx.session.hook("context", async (event) => {
             try {
               const messages = event.messages as any[]
-              let latestUserIndex = -1
-              for (let index = messages.length - 1; index >= 0; index -= 1) {
-                const candidate = messages[index]
-                const candidateSentAt = candidate?.metadata?.timeAwarenessSentAt
-                if (
-                  candidate?.role === "user" &&
-                  typeof candidateSentAt === "number" &&
-                  candidateSentAt > 0
-                ) {
-                  latestUserIndex = index
-                  break
+              if (checkpointsEnabled) {
+                const latestSentAt = [...messages]
+                  .reverse()
+                  .find(
+                    (message: any) =>
+                      (message?.role === "user" || message?.type === "user") &&
+                      typeof message?.metadata?.timeAwarenessSentAt === "number" &&
+                      message.metadata.timeAwarenessSentAt > 0,
+                  )?.metadata.timeAwarenessSentAt
+                if (typeof latestSentAt === "number" && latestSentAt > 0) {
+                  for (let index = messages.length - 1; index >= 0; index -= 1) {
+                    const meta = messages[index]?.metadata
+                    if (
+                      meta &&
+                      CHECKPOINT_SOURCES.has(String(meta.source ?? "")) &&
+                      typeof meta.startedAt === "number" &&
+                      Math.abs(meta.startedAt - latestSentAt) > 10_000
+                    ) {
+                      messages.splice(index, 1)
+                    }
+                  }
                 }
               }
               for (let index = 0; index < messages.length; index += 1) {
@@ -818,27 +818,6 @@ export default Plugin.define({
                   const prompt =
                     typeof entry.prompt === "string" ? entry.prompt.trim() : ""
                   suffix += ` ${tag}${prompt ? ` ${prompt}` : ""}`
-                }
-                if (index === latestUserIndex && checkpointsEnabled) {
-                  const activeState = active.get(sessionID)
-                  const pendingCheckpoints = activeState?.pendingCheckpoints
-                  if (
-                    activeState &&
-                    !activeState.inspectingHistory &&
-                    pendingCheckpoints &&
-                    pendingCheckpoints.length > 0
-                  ) {
-                    for (const pendingCheckpoint of pendingCheckpoints) {
-                      if (
-                        !text.includes(pendingCheckpoint.text) &&
-                        !suffix.includes(pendingCheckpoint.text)
-                      ) {
-                        suffix += ` ${pendingCheckpoint.text}`
-                      }
-                    }
-                    activeState.pendingCheckpoints = undefined
-                    activeState.lastNoticeAt = Date.now()
-                  }
                 }
                 if (suffix.trim()) appendContextText(message, suffix)
               }
