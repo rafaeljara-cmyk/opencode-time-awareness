@@ -50,6 +50,7 @@ interface CheckpointRuntime {
   eventSending: Set<string>
   autoCompactTimers: Map<string, ReturnType<typeof setTimeout>>
   autoCompactInflight: Set<string>
+  autoCompactHandoffPending: Set<string>
   contexts: Map<object, any>
   ctx: any | null
   send: ((sessionID: string, activeCtx: any) => Promise<void>) | null
@@ -71,6 +72,7 @@ function checkpointRuntime(): CheckpointRuntime {
       eventSending: new Set(),
       autoCompactTimers: new Map(),
       autoCompactInflight: new Set(),
+      autoCompactHandoffPending: new Set(),
       contexts: new Map(),
       ctx: null,
       send: null,
@@ -83,6 +85,7 @@ function checkpointRuntime(): CheckpointRuntime {
   if (!runtime.eventSending) runtime.eventSending = new Set()
   if (!runtime.autoCompactTimers) runtime.autoCompactTimers = new Map()
   if (!runtime.autoCompactInflight) runtime.autoCompactInflight = new Set()
+  if (!runtime.autoCompactHandoffPending) runtime.autoCompactHandoffPending = new Set()
   return runtime
 }
 
@@ -247,6 +250,7 @@ export default Plugin.define({
     const eventSending = runtime.eventSending
     const autoCompactTimers = runtime.autoCompactTimers
     const autoCompactInflight = runtime.autoCompactInflight
+    const autoCompactHandoffPending = runtime.autoCompactHandoffPending
     const cancelAutoCompact = (sessionID: string) => {
       const timer = autoCompactTimers.get(sessionID)
       if (!timer) return
@@ -281,8 +285,24 @@ export default Plugin.define({
       }
       return 0
     }
+    const triggerAutoCompaction = async (sessionID: string) => {
+      if (typeof ctx.session.compact !== "function") return
+      if (autoCompactInflight.has(sessionID) || (trackActive && active.has(sessionID))) return
+      autoCompactInflight.add(sessionID)
+      try {
+        await ctx.session.compact({ sessionID, delivery: "queue" })
+      } catch {
+        try {
+          await ctx.session.compact({ sessionID })
+        } catch {
+          // Auto-compaction is best-effort and must never block a session.
+        }
+      } finally {
+        autoCompactInflight.delete(sessionID)
+      }
+    }
     const scheduleAutoCompact = (sessionID: string) => {
-      if (!autoCompactEnabled || typeof ctx.session.compact !== "function") return
+      if (!autoCompactEnabled || typeof ctx.session.synthetic !== "function") return
       cancelAutoCompact(sessionID)
       const timer = setTimeout(async () => {
         if (autoCompactTimers.get(sessionID) !== timer) return
@@ -291,22 +311,31 @@ export default Plugin.define({
           const session = await ctx.session.get({ sessionID })
           if (session?.parentID) return
           if (autoCompactTimers.has(sessionID) || autoCompactInflight.has(sessionID)) return
+          if (autoCompactHandoffPending.has(sessionID)) return
           if (trackActive && active.has(sessionID)) return
           const tokens = await estimateContextTokens(sessionID)
           if (tokens < autoCompactMinTokens) return
           if (autoCompactTimers.has(sessionID) || autoCompactInflight.has(sessionID)) return
+          if (autoCompactHandoffPending.has(sessionID)) return
           if (trackActive && active.has(sessionID)) return
-          autoCompactInflight.add(sessionID)
+          autoCompactHandoffPending.add(sessionID)
           try {
-            await ctx.session.compact({ sessionID, delivery: "queue" })
+            await ctx.session.synthetic({
+              sessionID,
+              text:
+                "<event>auto-handoff</event> The session has been idle for " +
+                `${Math.round(autoCompactIdleMs / 60000)} minutes and the prompt cache is about to expire. ` +
+                "Prepare a concise handoff for your current work (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
+                "Do not start new work. After this handoff response, the session will be compacted automatically.",
+              delivery: "steer",
+              resume: true,
+              metadata: {
+                source: "time-awareness",
+                eventName: "auto-handoff",
+              },
+            })
           } catch {
-            try {
-              await ctx.session.compact({ sessionID })
-            } catch {
-              // Auto-compaction is best-effort and must never block a session.
-            }
-          } finally {
-            autoCompactInflight.delete(sessionID)
+            autoCompactHandoffPending.delete(sessionID)
           }
         } catch {
           // Session may have been deleted or become unavailable.
@@ -950,6 +979,7 @@ export default Plugin.define({
               continue
             }
             cancelAutoCompact(sessionID)
+            autoCompactHandoffPending.delete(sessionID)
             if (trackActive) startTurn(sessionID, Date.now())
           } else if (event.type === "session.inbox.delivered") {
             if (!trackActive) continue
@@ -981,11 +1011,17 @@ export default Plugin.define({
             }
             if (autoCompactEnabled) {
               if (event.type === "session.execution.succeeded") {
-                scheduleAutoCompact(sessionID)
+                if (autoCompactHandoffPending.has(sessionID)) {
+                  autoCompactHandoffPending.delete(sessionID)
+                  void triggerAutoCompaction(sessionID)
+                } else {
+                  scheduleAutoCompact(sessionID)
+                }
               } else if (
                 event.type === "session.execution.failed" ||
                 event.type === "session.execution.interrupted"
               ) {
+                autoCompactHandoffPending.delete(sessionID)
                 cancelAutoCompact(sessionID)
               }
             }
@@ -1010,6 +1046,7 @@ export default Plugin.define({
         for (const timer of runtime.autoCompactTimers.values()) clearTimeout(timer)
         runtime.autoCompactTimers.clear()
         runtime.autoCompactInflight.clear()
+        runtime.autoCompactHandoffPending.clear()
         for (const state of runtime.active.values()) disarmCheckpoint(state)
         runtime.active.clear()
         runtime.lastUserMessageAt.clear()
