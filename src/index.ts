@@ -31,6 +31,11 @@ interface CheckpointState {
   lastNoticeAt: number
   pendingInboxID?: string
   armedCheckpoint?: ArmedCheckpoint
+  pendingCheckpoint?: {
+    text: string
+    bucket: number
+    startedAt: number
+  }
 }
 
 interface CheckpointRuntime {
@@ -361,26 +366,8 @@ export default Plugin.define({
         }
         if (active.get(sessionID) !== state) return
         checkpointClaims.add(claimKey)
-        try {
-          const inbox = await activeCtx.session.synthetic({
-            sessionID,
-            text,
-            delivery: "steer",
-            resume: false,
-            metadata: {
-              source: "time-awareness",
-              elapsedMs: Date.now() - startedAt,
-              startedAt,
-              bucket,
-            },
-          })
-          if (active.get(sessionID) === state) {
-            state.pendingInboxID = inbox?.id
-            state.lastNoticeAt = Date.now()
-          }
-        } catch {
-          checkpointClaims.delete(claimKey)
-        }
+        state.pendingCheckpoint = { text, bucket, startedAt }
+        state.lastNoticeAt = Date.now()
       } finally {
         runtime.sending.delete(claimKey)
       }
@@ -820,6 +807,25 @@ export default Plugin.define({
                   suffix += ` ${tag}${prompt ? ` ${prompt}` : ""}`
                 }
                 if (suffix.trim()) appendContextText(message, suffix)
+              }
+              if (checkpointsEnabled) {
+                const eventSessionID =
+                  typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
+                const activeState = eventSessionID ? active.get(eventSessionID) : undefined
+                const pending = activeState?.pendingCheckpoint
+                if (activeState && pending) {
+                  messages.push({
+                    role: "user",
+                    content: [{ type: "text", text: pending.text }],
+                    metadata: {
+                      source: "time-awareness",
+                      bucket: pending.bucket,
+                      startedAt: pending.startedAt,
+                    },
+                  })
+                  activeState.pendingCheckpoint = undefined
+                  activeState.lastNoticeAt = Date.now()
+                }
               }
             } catch {
               // Never block a model call when delivery timing is unavailable.
