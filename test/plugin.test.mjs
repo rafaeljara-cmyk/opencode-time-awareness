@@ -449,9 +449,8 @@ test("compaction suppresses idle auto-compact until a new user message", async (
     await waitFor(() => runtime.autoCompactTimers.has("s-compacted"))
     mock.timers.tick(4 * 60 * 1000)
     await waitFor(() => syntheticCalls.length === 1)
-    assert.equal(toastCalls.length, 1)
-    assert.equal(toastCalls[0].message, "Ecocompact Initiated")
-    assert.equal(toastCalls[0].variant, "info")
+    assert.equal(toastCalls.length, 0)
+    assert.equal(syntheticCalls[0].description, "Ecocompact Initiated")
     assert.match(syntheticCalls[0].text, /<event>eco-compact<\/event>/)
     assert.match(syntheticCalls[0].text, /After compaction completes, give a concise status report and wait for the user/)
 
