@@ -285,22 +285,6 @@ export default Plugin.define({
       }
       return 0
     }
-    const triggerAutoCompaction = async (sessionID: string) => {
-      if (typeof ctx.session.compact !== "function") return
-      if (autoCompactInflight.has(sessionID) || (trackActive && active.has(sessionID))) return
-      autoCompactInflight.add(sessionID)
-      try {
-        await ctx.session.compact({ sessionID, delivery: "queue" })
-      } catch {
-        try {
-          await ctx.session.compact({ sessionID })
-        } catch {
-          // Auto-compaction is best-effort and must never block a session.
-        }
-      } finally {
-        autoCompactInflight.delete(sessionID)
-      }
-    }
     const scheduleAutoCompact = (sessionID: string) => {
       if (!autoCompactEnabled || typeof ctx.session.synthetic !== "function") return
       cancelAutoCompact(sessionID)
@@ -323,15 +307,15 @@ export default Plugin.define({
             await ctx.session.synthetic({
               sessionID,
               text:
-                "<event>auto-handoff</event> The session has been idle for " +
+                "<event>auto-compact</event> The session has been idle for " +
                 `${Math.round(autoCompactIdleMs / 60000)} minutes and the prompt cache is about to expire. ` +
                 "Prepare a concise handoff for your current work (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
-                "Do not start new work. After this handoff response, the session will be compacted automatically.",
+                "Do not start new work. Then trigger compaction now.",
               delivery: "steer",
               resume: true,
               metadata: {
                 source: "time-awareness",
-                eventName: "auto-handoff",
+                eventName: "auto-compact",
               },
             })
           } catch {
@@ -1011,12 +995,7 @@ export default Plugin.define({
             }
             if (autoCompactEnabled) {
               if (event.type === "session.execution.succeeded") {
-                if (autoCompactHandoffPending.has(sessionID)) {
-                  autoCompactHandoffPending.delete(sessionID)
-                  void triggerAutoCompaction(sessionID)
-                } else {
-                  scheduleAutoCompact(sessionID)
-                }
+                if (!autoCompactHandoffPending.has(sessionID)) scheduleAutoCompact(sessionID)
               } else if (
                 event.type === "session.execution.failed" ||
                 event.type === "session.execution.interrupted"
