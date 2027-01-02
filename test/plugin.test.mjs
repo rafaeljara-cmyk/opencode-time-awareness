@@ -483,3 +483,132 @@ test("compaction suppresses idle auto-compact until a new user message", async (
     Date.now = realNow
   }
 })
+
+test("restart restores a running turn from the last user message and arms the next checkpoint", async () => {
+  useFakeTimeouts()
+  const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+  const first = makeCtx()
+  const cleanupFirst = await plugin.setup(first.ctx)
+  try {
+    Date.now = () => startedAt
+    await first.hooks.prompt({ sessionID: "s-restart", metadata: {} })
+  } finally {
+    await cleanupFirst()
+    resetRuntime()
+  }
+  const second = makeCtx()
+  const cleanupSecond = await plugin.setup(second.ctx)
+  try {
+    const elapsedAt = startedAt + 12 * 60 * 1000
+    Date.now = () => elapsedAt
+    const user = {
+      id: "user-restart",
+      role: "user",
+      sessionID: "s-restart",
+      text: "keep going",
+      metadata: { timeAwarenessSentAt: startedAt },
+    }
+    const restartNotice = {
+      id: "notice-restart",
+      role: "user",
+      type: "user",
+      sessionID: "s-restart",
+      text: "The server restarted",
+      metadata: { notice: "restart" },
+    }
+    const messages = [user, restartNotice]
+    await second.hooks.context({ sessionID: "s-restart", messages })
+    const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-restart")
+    assert.ok(state, "turn state restored")
+    assert.equal(state.startedAt, startedAt)
+    assert.equal(state.armedCheckpoint.bucket, 3)
+    assert.equal(state.armedCheckpoint.dueAt, startedAt + 15 * 60 * 1000)
+    assert.equal(state.pendingCheckpoint, undefined)
+    assert.equal(JSON.stringify(messages).includes("<checkpoint>"), false)
+
+    Date.now = () => startedAt + 15 * 60 * 1000
+    mock.timers.tick(3 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoint !== undefined)
+    assert.equal(state.pendingCheckpoint.bucket, 3)
+    assert.equal(state.pendingCheckpoint.text, "<checkpoint>15m</checkpoint>")
+    assert.equal(state.armedCheckpoint.bucket, 4)
+    assert.equal(state.armedCheckpoint.dueAt, startedAt + 20 * 60 * 1000)
+
+    const deliveryMessages = [user]
+    await second.hooks.context({ sessionID: "s-restart", messages: deliveryMessages })
+    assert.equal(deliveryMessages.length, 2)
+    assert.equal(deliveryMessages[1].content[0].text, "<checkpoint>15m</checkpoint>")
+  } finally {
+    await cleanupSecond()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})
+
+test("execution start after a restart restores timing from session history", async () => {
+  useFakeTimeouts()
+  const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+  const { ctx, pushEvent } = makeCtx()
+  ctx._context = [
+    {
+      id: "user-history",
+      role: "user",
+      time: { created: startedAt },
+      metadata: { timeAwarenessSentAt: startedAt },
+    },
+  ]
+  const cleanup = await plugin.setup(ctx)
+  try {
+    Date.now = () => startedAt + 7 * 60 * 1000
+    pushEvent({ type: "session.execution.started", data: { sessionID: "s-exec-restart" } })
+    const runtime = globalThis[RUNTIME_KEY]
+    await waitFor(() => runtime.active.has("s-exec-restart"))
+    const state = runtime.active.get("s-exec-restart")
+    assert.equal(state.startedAt, startedAt)
+    assert.equal(state.armedCheckpoint.bucket, 2)
+    assert.equal(state.armedCheckpoint.dueAt, startedAt + 10 * 60 * 1000)
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})
+
+test("restart inbox notice restores timing from the last user message", async () => {
+  useFakeTimeouts()
+  const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+  const { ctx, pushEvent } = makeCtx()
+  ctx._context = [
+    {
+      id: "user-history-inbox",
+      role: "user",
+      time: { created: startedAt },
+      metadata: { timeAwarenessSentAt: startedAt },
+    },
+  ]
+  const cleanup = await plugin.setup(ctx)
+  try {
+    Date.now = () => startedAt + 4 * 60 * 1000
+    pushEvent({
+      type: "session.inbox.enqueued",
+      data: {
+        sessionID: "s-inbox-restart",
+        item: { type: "user", metadata: { notice: "restart" } },
+      },
+    })
+    const runtime = globalThis[RUNTIME_KEY]
+    await waitFor(() => runtime.active.has("s-inbox-restart"))
+    const state = runtime.active.get("s-inbox-restart")
+    assert.equal(state.startedAt, startedAt)
+    assert.equal(state.armedCheckpoint.bucket, 1)
+    assert.equal(state.armedCheckpoint.dueAt, startedAt + 5 * 60 * 1000)
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})

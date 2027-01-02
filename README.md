@@ -72,6 +72,8 @@ Pass options in the object form of the plugin entry in `~/.config/opencode/openc
 | `server.checkpoints.prompt` | `(empty)` | Optional instruction appended after each `<checkpoint>5m</checkpoint>` tag. Leave it empty when your `AGENTS.md` rule already defines what to do. |
 | `server.events` | `[]` | Configurable event definitions. Off by default. Each trigger emits a hidden `<event>name</event>` tag with an optional prompt. See [Configurable events](#configurable-events). |
 
+After an OpenCode service restart, if a session is still running, the plugin restores the turn start time from the latest real user message and arms the next future checkpoint interval from that timestamp. It does not restart the checkpoint count at the restart time or replay missed past checkpoints.
+
 Common examples:
 
 ```jsonc

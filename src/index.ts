@@ -433,13 +433,15 @@ export default Plugin.define({
       }
     }
 
-    const startTurn = (sessionID: string, now: number): CheckpointState => {
+    const startTurn = (sessionID: string, now: number, firstBucket = 1): CheckpointState => {
       const previous = active.get(sessionID)
       if (previous) disarmCheckpoint(previous)
       const state: CheckpointState = { startedAt: now, lastNoticeAt: now }
       lastUserMessageAt.set(sessionID, now)
       active.set(sessionID, state)
-      if (checkpointsEnabled) armCheckpoint(sessionID, state, 1, now)
+      if (checkpointsEnabled) {
+        armCheckpoint(sessionID, state, Math.max(1, Math.floor(firstBucket)), now)
+      }
       if (hasTimedEvents) ensureTimer()
       for (const key of checkpointClaims) {
         if (key.startsWith(`${sessionID}:`)) checkpointClaims.delete(key)
@@ -627,30 +629,68 @@ export default Plugin.define({
     }
     runtime.send = processActiveSession
 
+    const userMessageTime = (message: any): number => {
+      if (!message) return 0
+      const role = message.role ?? message.type
+      if (role !== "user") return 0
+      const metadata = message.metadata ?? {}
+      if (metadata.source === "time-awareness") return 0
+      if (metadata.notice) return 0
+      const candidates = [
+        metadata.timeAwarenessSentAt,
+        metadata.sentAt,
+        message?.time?.created,
+        message?.createdAt,
+        message?.created,
+      ]
+      let latest = 0
+      for (const candidate of candidates) {
+        if (candidate === undefined || candidate === null) continue
+        const value = Number(candidate)
+        if (Number.isFinite(value) && value > latest) latest = value
+      }
+      return latest
+    }
+    const latestPromptAtFromMessages = (messages: any[]): number => {
+      if (!Array.isArray(messages)) return 0
+      let latest = 0
+      for (const message of messages) {
+        const value = userMessageTime(message)
+        if (value > latest) latest = value
+      }
+      return latest
+    }
     const latestHistoryPromptAt = async (sessionID: string): Promise<number> => {
       try {
-        const messages = await ctx.session.context({ sessionID })
-        if (!Array.isArray(messages)) return 0
-        let latest = 0
-        for (const message of messages) {
-          if (message?.role !== "user") continue
-          if (message?.metadata?.source === "time-awareness") continue
-          const candidates = [
-            message?.metadata?.timeAwarenessSentAt,
-            message?.metadata?.sentAt,
-            message?.time?.created,
-            message?.createdAt,
-            message?.created,
-          ]
-          for (const candidate of candidates) {
-            const value = Number(candidate)
-            if (Number.isFinite(value) && value > latest) latest = value
-          }
-        }
-        return latest
+        return latestPromptAtFromMessages(await ctx.session.context({ sessionID }))
       } catch {
         return 0
       }
+    }
+    const restoreTurnFromLastUser = async (
+      sessionID: string,
+      knownLastUserAt = 0,
+    ): Promise<CheckpointState | null> => {
+      if (!trackActive) return null
+      const existing = active.get(sessionID)
+      if (existing) return existing
+      let startedAt = Number.isFinite(knownLastUserAt) && knownLastUserAt > 0 ? knownLastUserAt : 0
+      if (startedAt <= 0) startedAt = await latestHistoryPromptAt(sessionID)
+      if (!(startedAt > 0)) return null
+      try {
+        const session = await ctx.session.get({ sessionID })
+        if (session?.parentID) return null
+      } catch {
+        // Session lookup is best-effort; without it, restore only on context demand.
+      }
+      const raced = active.get(sessionID)
+      if (raced) return raced
+      const now = Date.now()
+      const elapsed = Math.max(0, now - startedAt)
+      const firstBucket = checkpointsEnabled ? Math.floor(elapsed / checkpointMs) + 1 : 1
+      const state = startTurn(sessionID, startedAt, firstBucket)
+      state.lastNoticeAt = now
+      return state
     }
 
     const latestHistoryAssistantAt = async (sessionID: string): Promise<number> => {
@@ -841,6 +881,25 @@ export default Plugin.define({
         ? await ctx.session.hook("context", async (event) => {
             try {
               const messages = event.messages as any[]
+              if (trackActive && Array.isArray(messages)) {
+                let contextSessionID =
+                  typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""
+                if (!contextSessionID) {
+                  for (let index = messages.length - 1; index >= 0; index -= 1) {
+                    const candidate = messages[index]?.sessionID ?? messages[index]?.session_id
+                    if (typeof candidate === "string" && candidate) {
+                      contextSessionID = candidate
+                      break
+                    }
+                  }
+                }
+                if (contextSessionID && !active.has(contextSessionID)) {
+                  const lastUserAt = latestPromptAtFromMessages(messages)
+                  if (lastUserAt > 0) {
+                    await restoreTurnFromLastUser(contextSessionID, lastUserAt)
+                  }
+                }
+              }
               if (checkpointsEnabled) {
                 const latestSentAt = [...messages]
                   .reverse()
@@ -1009,7 +1068,13 @@ export default Plugin.define({
               itemMetadata.eventName === "eco-compact" ||
               itemMetadata.eventName === "auto-compact"
             if (!syntheticInbox) autoCompactSuppressed.delete(sessionID)
-            if (trackActive) startTurn(sessionID, Date.now())
+            if (trackActive) {
+              if (itemMetadata.notice === "restart") {
+                await restoreTurnFromLastUser(sessionID)
+              } else {
+                startTurn(sessionID, Date.now())
+              }
+            }
           } else if (event.type === "session.inbox.delivered") {
             if (!trackActive) continue
             const state = active.get(sessionID)
@@ -1022,7 +1087,7 @@ export default Plugin.define({
           } else if (event.type === "session.execution.started") {
             cancelAutoCompact(sessionID)
             if (trackActive && !active.has(sessionID)) {
-              startTurn(sessionID, Date.now())
+              await restoreTurnFromLastUser(sessionID)
             }
           } else {
             const now = Date.now()
