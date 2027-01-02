@@ -1,4 +1,10 @@
 import { Plugin } from "@opencode/plugin"
+import { fileURLToPath } from "node:url"
+import {
+  isQuietHours,
+  playSoundFile,
+  resolveTurnEndSoundConfig,
+} from "./turn-sound.ts"
 import {
   dueLocalTimeOccurrence,
   dueTurnElapsed,
@@ -17,6 +23,9 @@ const CHECK_EVERY_MS = 15 * 1000
 const DEFAULT_CHECKPOINT_MINUTES = 5
 const DEFAULT_QUEUE_WAIT_SECONDS = 5
 const RUNTIME_KEY = Symbol.for("gridlery.time-awareness.checkpoint-runtime")
+const TURN_END_SOUND_FILE = fileURLToPath(
+  new URL("./assets/icq-message-received.wav", import.meta.url),
+)
 const CHECKPOINT_SOURCES = new Set(["time-awareness", "gridlery.turn-checkpoint"])
 
 interface ArmedCheckpoint {
@@ -208,6 +217,7 @@ export default Plugin.define({
       Number.isFinite(configuredMinTokens) && configuredMinTokens > 0
         ? configuredMinTokens
         : 0
+    const turnEndSound = resolveTurnEndSoundConfig(serverOptions, TURN_END_SOUND_FILE)
     const eventDefs = normalizeEvents(serverOptions.events)
     const enabledEvents = eventDefs.filter((entry) => entry.enabled)
     const activeTimeEvents = enabledEvents.filter(
@@ -1009,6 +1019,18 @@ export default Plugin.define({
           })
         : null
 
+    const maybePlayTurnEndSound = async (sessionID: string, now: number) => {
+      if (!turnEndSound.enabled) return
+      if (isQuietHours(turnEndSound.quietHours, now)) return
+      try {
+        const session = await ctx.session.get({ sessionID })
+        if (session?.parentID) return
+      } catch {
+        return
+      }
+      playSoundFile(turnEndSound.soundFile)
+    }
+
     const controller = new AbortController()
     const eventLoop = (async () => {
       try {
@@ -1107,6 +1129,7 @@ export default Plugin.define({
                 cancelAutoCompact(sessionID)
               }
             }
+            if (turnEndSound.enabled) void maybePlayTurnEndSound(sessionID, now)
           }
         }
       } catch {
