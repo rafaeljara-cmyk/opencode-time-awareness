@@ -51,6 +51,7 @@ interface CheckpointRuntime {
   autoCompactTimers: Map<string, ReturnType<typeof setTimeout>>
   autoCompactInflight: Set<string>
   autoCompactHandoffPending: Set<string>
+  autoCompactSuppressed: Set<string>
   contexts: Map<object, any>
   ctx: any | null
   send: ((sessionID: string, activeCtx: any) => Promise<void>) | null
@@ -73,6 +74,7 @@ function checkpointRuntime(): CheckpointRuntime {
       autoCompactTimers: new Map(),
       autoCompactInflight: new Set(),
       autoCompactHandoffPending: new Set(),
+      autoCompactSuppressed: new Set(),
       contexts: new Map(),
       ctx: null,
       send: null,
@@ -86,6 +88,7 @@ function checkpointRuntime(): CheckpointRuntime {
   if (!runtime.autoCompactTimers) runtime.autoCompactTimers = new Map()
   if (!runtime.autoCompactInflight) runtime.autoCompactInflight = new Set()
   if (!runtime.autoCompactHandoffPending) runtime.autoCompactHandoffPending = new Set()
+  if (!runtime.autoCompactSuppressed) runtime.autoCompactSuppressed = new Set()
   return runtime
 }
 
@@ -251,6 +254,7 @@ export default Plugin.define({
     const autoCompactTimers = runtime.autoCompactTimers
     const autoCompactInflight = runtime.autoCompactInflight
     const autoCompactHandoffPending = runtime.autoCompactHandoffPending
+    const autoCompactSuppressed = runtime.autoCompactSuppressed
     const cancelAutoCompact = (sessionID: string) => {
       const timer = autoCompactTimers.get(sessionID)
       if (!timer) return
@@ -262,12 +266,19 @@ export default Plugin.define({
         const messages = (await ctx.session.context({ sessionID })) as any[]
         if (!Array.isArray(messages)) return 0
         let compaction = -1
+        let lastUser = -1
         for (let index = 0; index < messages.length; index += 1) {
           const message = messages[index]
           if (message?.type === "compaction" && message?.status === "completed") {
             compaction = index
           }
+          if (message?.role === "user" || message?.type === "user") {
+            lastUser = index
+          }
         }
+        // A compaction after the latest user message already shrank this context.
+        // Do not auto-compact it again while the user is away.
+        if (compaction >= 0 && compaction > lastUser) return 0
         for (let index = messages.length - 1; index > compaction; index -= 1) {
           const message = messages[index]
           if (message?.type !== "assistant" || !message?.tokens) continue
@@ -286,11 +297,12 @@ export default Plugin.define({
       return 0
     }
     const scheduleAutoCompact = (sessionID: string) => {
-      if (!autoCompactEnabled || typeof ctx.session.synthetic !== "function") return
+      if (!autoCompactEnabled || autoCompactSuppressed.has(sessionID) || typeof ctx.session.synthetic !== "function") return
       cancelAutoCompact(sessionID)
       const timer = setTimeout(async () => {
         if (autoCompactTimers.get(sessionID) !== timer) return
         autoCompactTimers.delete(sessionID)
+        if (autoCompactSuppressed.has(sessionID)) return
         try {
           const session = await ctx.session.get({ sessionID })
           if (session?.parentID) return
@@ -310,7 +322,7 @@ export default Plugin.define({
                 "<event>auto-compact</event> The session has been idle for " +
                 `${Math.round(autoCompactIdleMs / 60000)} minutes and the prompt cache is about to expire. ` +
                 "Prepare a concise handoff for your current work (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
-                "Do not start new work. Then trigger compaction now.",
+                "Do not start new work. Then trigger compaction yourself with: opencode api post \"/api/session/$OPENCODE_SESSION_ID/compact\" -d '{}'",
               delivery: "steer",
               resume: true,
               metadata: {
@@ -946,6 +958,9 @@ export default Plugin.define({
             "session.execution.failed",
             "session.execution.interrupted",
             "session.idle",
+            "session.compaction.started",
+            "session.compaction.ended",
+            "session.compaction.failed",
             "session.inbox.enqueued",
             "session.inbox.delivered",
           ],
@@ -954,6 +969,18 @@ export default Plugin.define({
           const data = event.data as any
           const sessionID = String(data?.sessionID ?? "")
           if (!sessionID) continue
+          if (
+            event.type === "session.compaction.started" ||
+            event.type === "session.compaction.ended" ||
+            event.type === "session.compaction.failed"
+          ) {
+            cancelAutoCompact(sessionID)
+            autoCompactHandoffPending.delete(sessionID)
+            if (event.type === "session.compaction.ended") {
+              autoCompactSuppressed.add(sessionID)
+            }
+            continue
+          }
           if (event.type === "session.inbox.enqueued") {
             if ((!trackActive && !autoCompactEnabled) || data?.item?.type !== "user") continue
             try {
@@ -964,6 +991,14 @@ export default Plugin.define({
             }
             cancelAutoCompact(sessionID)
             autoCompactHandoffPending.delete(sessionID)
+            const item = data?.item
+            const itemMetadata = item?.metadata ?? {}
+            const syntheticInbox =
+              item?.synthetic === true ||
+              item?.source === "time-awareness" ||
+              itemMetadata.source === "time-awareness" ||
+              itemMetadata.eventName === "auto-compact"
+            if (!syntheticInbox) autoCompactSuppressed.delete(sessionID)
             if (trackActive) startTurn(sessionID, Date.now())
           } else if (event.type === "session.inbox.delivered") {
             if (!trackActive) continue
@@ -1026,6 +1061,7 @@ export default Plugin.define({
         runtime.autoCompactTimers.clear()
         runtime.autoCompactInflight.clear()
         runtime.autoCompactHandoffPending.clear()
+        runtime.autoCompactSuppressed.clear()
         for (const state of runtime.active.values()) disarmCheckpoint(state)
         runtime.active.clear()
         runtime.lastUserMessageAt.clear()

@@ -102,9 +102,13 @@ function resetRuntime() {
     runtime.sending,
     runtime.eventClaims,
     runtime.eventSending,
+    runtime.autoCompactInflight,
+    runtime.autoCompactHandoffPending,
+    runtime.autoCompactSuppressed,
   ]) {
     set?.clear()
   }
+  runtime.autoCompactTimers?.clear()
   runtime.ctx = null
   runtime.send = null
 }
@@ -421,6 +425,49 @@ test("stale checkpoint synthetic messages from an earlier turn are removed from 
   } finally {
     await cleanup()
     resetRuntime()
+    Date.now = realNow
+  }
+})
+
+test("compaction suppresses idle auto-compact until a new user message", async () => {
+  useFakeTimeouts()
+  const { ctx, pushEvent, syntheticCalls } = makeCtx({
+    autoCompact: { enabled: true, idleMinutes: 4, minContextTokens: 100 },
+  })
+  const cleanup = await plugin.setup(ctx)
+  try {
+    ctx._context = [{ type: "assistant", tokens: { input: 500 }, role: "assistant" }]
+    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-compacted" } })
+    const runtime = globalThis[RUNTIME_KEY]
+    await waitFor(() => runtime.autoCompactTimers.has("s-compacted"))
+    mock.timers.tick(4 * 60 * 1000)
+    await waitFor(() => syntheticCalls.length === 1)
+
+    pushEvent({ type: "session.compaction.ended", data: { sessionID: "s-compacted" } })
+    await waitFor(() => runtime.autoCompactSuppressed.has("s-compacted"))
+
+    ctx._context = [
+      { type: "compaction", status: "completed" },
+      { type: "user", role: "user" },
+      { type: "assistant", tokens: { input: 500 }, role: "assistant" },
+    ]
+    runtime.lastAssistantResponseAt.delete("s-compacted")
+    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-compacted" } })
+    await waitFor(() => runtime.lastAssistantResponseAt.has("s-compacted"))
+    mock.timers.tick(4 * 60 * 1000)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(syntheticCalls.length, 1)
+
+    pushEvent({ type: "session.inbox.enqueued", data: { sessionID: "s-compacted", item: { type: "user" } } })
+    await waitFor(() => !runtime.autoCompactSuppressed.has("s-compacted"))
+    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-compacted" } })
+    await waitFor(() => runtime.autoCompactTimers.has("s-compacted"))
+    mock.timers.tick(4 * 60 * 1000)
+    await waitFor(() => syntheticCalls.length === 2)
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
     Date.now = realNow
   }
 })
