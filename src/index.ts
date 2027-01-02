@@ -634,40 +634,13 @@ export default Plugin.define({
     }
     runtime.send = processActiveSession
 
-    const isRealUserMessage = (message: any): boolean => {
-      if (!message) return false
-      const role = message.role ?? message.type
-      if (role !== "user" || message.type === "synthetic") return false
-      const metadata = message.metadata ?? {}
-      if (metadata.source === "time-awareness") return false
-      if (metadata.notice) return false
-      return true
-    }
-    const collapseQueuedUserMessages = (messages: any[]): void => {
-      const drop = new Set<any>()
-      let run: any[] = []
-      const flush = () => {
-        if (run.length > 1) {
-          for (let index = 0; index < run.length - 1; index += 1) drop.add(run[index])
-        }
-        run = []
-      }
-      for (const message of messages) {
-        if (message?.role === "assistant" || message?.type === "assistant") {
-          flush()
-          continue
-        }
-        if (isRealUserMessage(message)) run.push(message)
-      }
-      flush()
-      if (drop.size === 0) return
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        if (drop.has(messages[index])) messages.splice(index, 1)
-      }
-    }
     const userMessageTime = (message: any): number => {
-      if (!isRealUserMessage(message)) return 0
+      if (!message) return 0
+      const role = message.role ?? message.type
+      if (role !== "user") return 0
       const metadata = message.metadata ?? {}
+      if (metadata.source === "time-awareness") return 0
+      if (metadata.notice) return 0
       const candidates = [
         metadata.timeAwarenessSentAt,
         metadata.sentAt,
@@ -913,7 +886,6 @@ export default Plugin.define({
         ? await ctx.session.hook("context", async (event) => {
             try {
               const messages = event.messages as any[]
-              if (Array.isArray(messages)) collapseQueuedUserMessages(messages)
               if (trackActive && Array.isArray(messages)) {
                 let contextSessionID =
                   typeof (event as any).sessionID === "string" ? (event as any).sessionID : ""

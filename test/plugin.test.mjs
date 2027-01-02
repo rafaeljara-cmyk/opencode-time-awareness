@@ -678,7 +678,7 @@ test("delayed checkpoint includes its queue wait in a got tag", async () => {
   }
 })
 
-test("queued user messages collapse to the last message", async () => {
+test("each queued user message receives its own got delay", async () => {
   const { ctx, hooks } = makeCtx()
   const cleanup = await plugin.setup(ctx)
   try {
@@ -702,45 +702,8 @@ test("queued user messages collapse to the last message", async () => {
     }
     const messages = [first, second]
     await hooks.context({ sessionID: "s-queued-tags", messages })
-    assert.equal(messages.length, 1)
-    assert.equal(messages[0], second)
+    assert.match(first.text, /<got>\+20m<\/got>/)
     assert.match(second.text, /<got>\+15m<\/got>/)
-    assert.equal(first.text.includes("<got>"), false)
-  } finally {
-    await cleanup()
-    resetRuntime()
-    Date.now = realNow
-  }
-})
-
-test("user messages separated by an assistant message are kept", async () => {
-  const { ctx, hooks } = makeCtx()
-  const cleanup = await plugin.setup(ctx)
-  try {
-    const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
-    Date.now = () => startedAt + 20 * 60 * 1000
-    const first = {
-      id: "turn-1",
-      role: "user",
-      type: "user",
-      sessionID: "s-turn-tags",
-      text: "first turn",
-      metadata: { timeAwarenessSentAt: startedAt },
-    }
-    const assistant = { id: "assistant-1", role: "assistant", type: "assistant", text: "reply" }
-    const second = {
-      id: "turn-2",
-      role: "user",
-      type: "user",
-      sessionID: "s-turn-tags",
-      text: "second turn",
-      metadata: { timeAwarenessSentAt: startedAt + 5 * 60 * 1000 },
-    }
-    const messages = [first, assistant, second]
-    await hooks.context({ sessionID: "s-turn-tags", messages })
-    assert.equal(messages.length, 3)
-    assert.equal(messages[0], first)
-    assert.equal(messages[2], second)
   } finally {
     await cleanup()
     resetRuntime()
