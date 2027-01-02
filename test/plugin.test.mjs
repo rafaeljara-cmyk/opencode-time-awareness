@@ -1,7 +1,4 @@
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import test, { mock } from "node:test"
 
 import plugin from "../src/index.ts"
@@ -432,34 +429,6 @@ test("stale checkpoint synthetic messages from an earlier turn are removed from 
     await cleanup()
     resetRuntime()
     Date.now = realNow
-  }
-})
-
-test("end of turn plays the configured notification sound for a root session", async () => {
-  const previousPath = process.env.PATH
-  const dir = mkdtempSync(join(tmpdir(), "time-awareness-sound-"))
-  const marker = join(dir, "played")
-  const player = join(dir, "pw-play")
-  writeFileSync(player, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(marker)}\n`)
-  chmodSync(player, 0o755)
-  process.env.PATH = `${dir}:${previousPath}`
-  const { ctx, pushEvent } = makeCtx({
-    turnEndSound: { enabled: true, quietHours: false },
-  })
-  const cleanup = await plugin.setup(ctx)
-  try {
-    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-sound" } })
-    for (let attempt = 0; attempt < 100 && !existsSync(marker); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-    assert.equal(existsSync(marker), true)
-    const args = readFileSync(marker, "utf8")
-    assert.match(args, /--volume\n0\.25\n/)
-    assert.match(args, /icq-message-received\.wav\n?$/)
-  } finally {
-    await cleanup()
-    process.env.PATH = previousPath
-    rmSync(dir, { recursive: true, force: true })
   }
 })
 

@@ -7,11 +7,12 @@ you do not want them.
 
 ## Time tags and pacing
 
-- The plugin appends a hidden local clock tag `<t>HH:MM</t>` before each model
-  call. A date and offset appear only when the day or offset changes, for
-  example `<t>2026-12-31 00:02 -03:00</t>`. Treat `<t>` as the current local
-  time and use it to pace work considerately. Do not append timestamps to
-  responses. The TUI shows them.
+- The plugin appends a hidden local clock tag in the system locale hour format
+  before each model call, for example `<t>2:59 AM</t>` or `<t>14:59</t>`. A date
+  and offset appear only when the day or offset changes, for example
+  `<t>2026-12-31 00:02 -03:00</t>`. Treat `<t>` as the current local time and use
+  it to pace work considerately. Do not append timestamps to responses. The TUI
+  shows them.
 - When a user message was queued for at least five seconds before delivery,
   the plugin appends a compact delay tag such as `<got>+41s</got>`. This records
   delivery delay, not a session gap. Re-check the current state before acting
