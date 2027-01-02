@@ -203,10 +203,11 @@ export default Plugin.define({
       autoCompactRaw === true || autoCompactOptions.enabled === true
     const autoCompactIdleMs =
       positiveNumber(autoCompactOptions.idleMinutes, 4) * 60 * 1000
-    const autoCompactMinTokens = positiveNumber(
-      autoCompactOptions.minContextTokens,
-      200000,
-    )
+    const configuredMinTokens = Number(autoCompactOptions.minContextTokens)
+    const autoCompactMinTokens =
+      Number.isFinite(configuredMinTokens) && configuredMinTokens > 0
+        ? configuredMinTokens
+        : 0
     const eventDefs = normalizeEvents(serverOptions.events)
     const enabledEvents = eventDefs.filter((entry) => entry.enabled)
     const activeTimeEvents = enabledEvents.filter(
@@ -310,7 +311,7 @@ export default Plugin.define({
           if (autoCompactHandoffPending.has(sessionID)) return
           if (trackActive && active.has(sessionID)) return
           const tokens = await estimateContextTokens(sessionID)
-          if (tokens < autoCompactMinTokens) return
+          if (tokens <= 0 || tokens < autoCompactMinTokens) return
           if (autoCompactTimers.has(sessionID) || autoCompactInflight.has(sessionID)) return
           if (autoCompactHandoffPending.has(sessionID)) return
           if (trackActive && active.has(sessionID)) return
