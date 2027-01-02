@@ -432,7 +432,7 @@ test("stale checkpoint synthetic messages from an earlier turn are removed from 
 test("compaction suppresses idle auto-compact until a new user message", async () => {
   useFakeTimeouts()
   const { ctx, pushEvent, syntheticCalls } = makeCtx({
-    autoCompact: { enabled: true, idleMinutes: 4, minContextTokens: 100 },
+    ecoCompacts: { enabled: true, idleMinutes: 4, minContextTokens: 100 },
   })
   const cleanup = await plugin.setup(ctx)
   try {

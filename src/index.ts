@@ -194,7 +194,7 @@ export default Plugin.define({
         ? (serverOptions.checkpoints as Record<string, any>)
         : {}
     const checkpointsEnabled = checkpointOptions.enabled !== false
-    const autoCompactRaw = serverOptions.autoCompact
+    const autoCompactRaw = serverOptions.ecoCompacts ?? serverOptions.autoCompact
     const autoCompactOptions =
       autoCompactRaw && typeof autoCompactRaw === "object"
         ? (autoCompactRaw as Record<string, any>)
@@ -319,15 +319,15 @@ export default Plugin.define({
             await ctx.session.synthetic({
               sessionID,
               text:
-                "<event>auto-compact</event> The session has been idle for " +
+                "<event>eco-compact</event> The session has been idle for " +
                 `${Math.round(autoCompactIdleMs / 60000)} minutes and the prompt cache is about to expire. ` +
-                "Prepare a concise handoff for your current work (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
+                "The objective is to reduce uncached tokens on the next turn: prepare a concise handoff (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
                 "Do not start new work. Then trigger compaction now. After compaction completes, give a concise status report and wait for the user.",
               delivery: "steer",
               resume: true,
               metadata: {
                 source: "time-awareness",
-                eventName: "auto-compact",
+                eventName: "eco-compact",
               },
             })
           } catch {
@@ -997,6 +997,7 @@ export default Plugin.define({
               item?.synthetic === true ||
               item?.source === "time-awareness" ||
               itemMetadata.source === "time-awareness" ||
+              itemMetadata.eventName === "eco-compact" ||
               itemMetadata.eventName === "auto-compact"
             if (!syntheticInbox) autoCompactSuppressed.delete(sessionID)
             if (trackActive) startTurn(sessionID, Date.now())
