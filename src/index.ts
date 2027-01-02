@@ -1,4 +1,7 @@
 import { Plugin } from "@opencode/plugin"
+import { mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import {
   dueLocalTimeOccurrence,
   dueTurnElapsed,
@@ -17,6 +20,29 @@ const CHECK_EVERY_MS = 15 * 1000
 const DEFAULT_CHECKPOINT_MINUTES = 5
 const DEFAULT_QUEUE_WAIT_SECONDS = 5
 const RUNTIME_KEY = Symbol.for("gridlery.time-awareness.checkpoint-runtime")
+const TOAST_DIR =
+  process.env.OPENCODE_TUI_TOAST_DIR ||
+  join(homedir(), ".local/share/opencode/tui-toasts")
+
+function notifyTuiToast(
+  message: string,
+  variant: "info" | "success" | "warning" | "error" = "info",
+  duration?: number,
+) {
+  try {
+    mkdirSync(TOAST_DIR, { recursive: true })
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    const path = join(TOAST_DIR, `${id}.json`)
+    const tmp = join(TOAST_DIR, `.${id}.tmp`)
+    writeFileSync(
+      tmp,
+      JSON.stringify({ message, variant, duration, createdAt: Date.now() }),
+    )
+    renameSync(tmp, path)
+  } catch {
+    // Best-effort notification.
+  }
+}
 const CHECKPOINT_SOURCES = new Set(["time-awareness", "gridlery.turn-checkpoint"])
 
 interface ArmedCheckpoint {
@@ -316,13 +342,20 @@ export default Plugin.define({
           if (autoCompactHandoffPending.has(sessionID)) return
           if (trackActive && active.has(sessionID)) return
           autoCompactHandoffPending.add(sessionID)
+          const ecoToastDuration = 10 * 60 * 1000
           try {
             const tui = (ctx as any).tui
             if (tui && typeof tui.showToast === "function") {
-              await tui.showToast({ message: "Ecocompact Initiated", variant: "info" })
+              await tui.showToast({
+                message: "Ecocompact Initiated",
+                variant: "info",
+                duration: ecoToastDuration,
+              })
+            } else {
+              notifyTuiToast("Ecocompact Initiated", "info", ecoToastDuration)
             }
           } catch {
-            // Notification is best-effort.
+            notifyTuiToast("Ecocompact Initiated", "info", ecoToastDuration)
           }
           try {
             await ctx.session.synthetic({
