@@ -112,13 +112,9 @@ function resetRuntime() {
     runtime.sending,
     runtime.eventClaims,
     runtime.eventSending,
-    runtime.autoCompactInflight,
-    runtime.autoCompactHandoffPending,
-    runtime.autoCompactSuppressed,
   ]) {
     set?.clear()
   }
-  runtime.autoCompactTimers?.clear()
   runtime.ctx = null
   runtime.send = null
 }
@@ -467,53 +463,6 @@ test("end of turn plays the configured notification sound for a root session", a
   }
 })
 
-test("compaction suppresses idle auto-compact until a new user message", async () => {
-  useFakeTimeouts()
-  const { ctx, pushEvent, syntheticCalls, toastCalls } = makeCtx({
-    ecoCompacts: { enabled: true, idleMinutes: 4, minContextTokens: 100 },
-  })
-  const cleanup = await plugin.setup(ctx)
-  try {
-    ctx._context = [{ type: "assistant", tokens: { input: 500 }, role: "assistant" }]
-    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-compacted" } })
-    const runtime = globalThis[RUNTIME_KEY]
-    await waitFor(() => runtime.autoCompactTimers.has("s-compacted"))
-    mock.timers.tick(4 * 60 * 1000)
-    await waitFor(() => syntheticCalls.length === 1)
-    assert.equal(toastCalls.length, 0)
-    assert.equal(syntheticCalls[0].description, "Ecocompact Initiated")
-    assert.match(syntheticCalls[0].text, /<event>eco-compact<\/event>/)
-    assert.match(syntheticCalls[0].text, /After compaction completes, give a concise status report and wait for the user/)
-
-    pushEvent({ type: "session.compaction.ended", data: { sessionID: "s-compacted" } })
-    await waitFor(() => runtime.autoCompactSuppressed.has("s-compacted"))
-
-    ctx._context = [
-      { type: "compaction", status: "completed" },
-      { type: "user", role: "user" },
-      { type: "assistant", tokens: { input: 500 }, role: "assistant" },
-    ]
-    runtime.lastAssistantResponseAt.delete("s-compacted")
-    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-compacted" } })
-    await waitFor(() => runtime.lastAssistantResponseAt.has("s-compacted"))
-    mock.timers.tick(4 * 60 * 1000)
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(syntheticCalls.length, 1)
-
-    pushEvent({ type: "session.inbox.enqueued", data: { sessionID: "s-compacted", item: { type: "user" } } })
-    await waitFor(() => !runtime.autoCompactSuppressed.has("s-compacted"))
-    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-compacted" } })
-    await waitFor(() => runtime.autoCompactTimers.has("s-compacted"))
-    mock.timers.tick(4 * 60 * 1000)
-    await waitFor(() => syntheticCalls.length === 2)
-  } finally {
-    await cleanup()
-    resetRuntime()
-    mock.timers.reset()
-    Date.now = realNow
-  }
-})
-
 test("restart restores a running turn from the last user message and arms the next checkpoint", async () => {
   useFakeTimeouts()
   const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
@@ -757,6 +706,28 @@ test("only the latest checkpoint message remains in context", async () => {
     )
     assert.equal(checkpoints.length, 1)
     assert.equal(checkpoints[0].content[0].text, "<checkpoint>10m</checkpoint>")
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})
+
+test("exposes the shared turn-activity API for companion plugins", async () => {
+  useFakeTimeouts()
+  const { ctx, hooks, pushEvent } = makeCtx()
+  const cleanup = await plugin.setup(ctx)
+  try {
+    const api = globalThis[Symbol.for("gridlery.time-awareness.api")]
+    assert.equal(typeof api?.isTurnActive, "function")
+    assert.equal(api.isTurnActive("s-api"), false)
+    const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+    Date.now = () => startedAt
+    await hooks.prompt({ sessionID: "s-api", metadata: {} })
+    assert.equal(api.isTurnActive("s-api"), true)
+    pushEvent({ type: "session.execution.succeeded", data: { sessionID: "s-api" } })
+    await waitFor(() => api.isTurnActive("s-api") === false)
   } finally {
     await cleanup()
     resetRuntime()
