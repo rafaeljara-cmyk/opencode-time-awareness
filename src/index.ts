@@ -322,7 +322,7 @@ export default Plugin.define({
                 "<event>auto-compact</event> The session has been idle for " +
                 `${Math.round(autoCompactIdleMs / 60000)} minutes and the prompt cache is about to expire. ` +
                 "Prepare a concise handoff for your current work (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
-                "Do not start new work. Then trigger compaction yourself with: opencode api post \"/api/session/$OPENCODE_SESSION_ID/compact\" -d '{}'",
+                "Do not start new work. Then trigger compaction now. After compaction completes, give a concise status report and wait for the user.",
               delivery: "steer",
               resume: true,
               metadata: {
