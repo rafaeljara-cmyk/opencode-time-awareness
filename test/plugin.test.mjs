@@ -710,3 +710,57 @@ test("each queued user message receives its own got delay", async () => {
     Date.now = realNow
   }
 })
+
+test("only the latest checkpoint message remains in context", async () => {
+  useFakeTimeouts()
+  const { ctx, hooks } = makeCtx()
+  const cleanup = await plugin.setup(ctx)
+  try {
+    const startedAt = new Date(2026, 0, 15, 10, 0, 0).getTime()
+    Date.now = () => startedAt
+    await hooks.prompt({ sessionID: "s-cp-latest", metadata: {} })
+    const runtime = globalThis[RUNTIME_KEY]
+    const state = runtime.active.get("s-cp-latest")
+    Date.now = () => startedAt + 5 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoint !== undefined)
+    const user = {
+      id: "user-cp-latest",
+      role: "user",
+      type: "user",
+      sessionID: "s-cp-latest",
+      text: "work",
+      metadata: { timeAwarenessSentAt: startedAt },
+    }
+    const firstMessages = [user]
+    await hooks.context({ sessionID: "s-cp-latest", messages: firstMessages })
+    assert.equal(firstMessages.length, 2)
+    const firstCheckpoint = firstMessages[1]
+    assert.equal(firstCheckpoint.content[0].text, "<checkpoint>5m</checkpoint>")
+
+    Date.now = () => startedAt + 10 * 60 * 1000
+    mock.timers.tick(5 * 60 * 1000)
+    await waitFor(() => state.pendingCheckpoint !== undefined)
+    assert.equal(state.pendingCheckpoint.bucket, 2)
+    const olderDuplicate = {
+      id: "checkpoint-duplicate",
+      role: "user",
+      type: "synthetic",
+      text: "<checkpoint>5m</checkpoint>",
+      metadata: { source: "time-awareness", bucket: 1, startedAt },
+    }
+    const secondMessages = [user, olderDuplicate, firstCheckpoint]
+    await hooks.context({ sessionID: "s-cp-latest", messages: secondMessages })
+    const checkpoints = secondMessages.filter(
+      (message) =>
+        message?.role === "user" && message?.metadata?.source === "time-awareness",
+    )
+    assert.equal(checkpoints.length, 1)
+    assert.equal(checkpoints[0].content[0].text, "<checkpoint>10m</checkpoint>")
+  } finally {
+    await cleanup()
+    resetRuntime()
+    mock.timers.reset()
+    Date.now = realNow
+  }
+})

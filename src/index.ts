@@ -40,6 +40,7 @@ interface CheckpointState {
   lastNoticeAt: number
   pendingInboxID?: string
   armedCheckpoint?: ArmedCheckpoint
+  latestCheckpointBucket?: number
   pendingCheckpoint?: {
     text: string
     bucket: number
@@ -426,6 +427,7 @@ export default Plugin.define({
         if (state.armedCheckpoint !== armed) return
         state.armedCheckpoint = undefined
         if (active.get(sessionID) !== state) return
+        state.latestCheckpointBucket = Math.max(state.latestCheckpointBucket ?? 0, bucket)
         // Arm the next interval immediately when this checkpoint becomes due.
         armCheckpoint(sessionID, state, bucket + 1, startedAt)
         const activeCtx = runtime.ctx ?? ctx
@@ -496,6 +498,12 @@ export default Plugin.define({
           // If history cannot be read, still send the due checkpoint.
         }
         if (active.get(sessionID) !== state) return
+        if (
+          state.latestCheckpointBucket !== undefined &&
+          bucket < state.latestCheckpointBucket
+        ) {
+          return
+        }
         checkpointClaims.add(claimKey)
         state.pendingCheckpoint = { text, bucket, startedAt }
         state.lastNoticeAt = Date.now()
@@ -915,16 +923,25 @@ export default Plugin.define({
                       message.metadata.timeAwarenessSentAt > 0,
                   )?.metadata.timeAwarenessSentAt
                 if (typeof latestSentAt === "number" && latestSentAt > 0) {
+                  let keptCurrentCheckpoint = false
                   for (let index = messages.length - 1; index >= 0; index -= 1) {
                     const meta = messages[index]?.metadata
                     if (
-                      meta &&
-                      CHECKPOINT_SOURCES.has(String(meta.source ?? "")) &&
-                      typeof meta.startedAt === "number" &&
-                      Math.abs(meta.startedAt - latestSentAt) > 10_000
+                      !meta ||
+                      !CHECKPOINT_SOURCES.has(String(meta.source ?? "")) ||
+                      typeof meta.startedAt !== "number"
                     ) {
-                      messages.splice(index, 1)
+                      continue
                     }
+                    if (Math.abs(meta.startedAt - latestSentAt) > 10_000) {
+                      messages.splice(index, 1)
+                      continue
+                    }
+                    if (keptCurrentCheckpoint) {
+                      messages.splice(index, 1)
+                      continue
+                    }
+                    keptCurrentCheckpoint = true
                   }
                 }
               }
@@ -1002,6 +1019,17 @@ export default Plugin.define({
                 const activeState = eventSessionID ? active.get(eventSessionID) : undefined
                 const pending = activeState?.pendingCheckpoint
                 if (activeState && pending) {
+                  for (let index = messages.length - 1; index >= 0; index -= 1) {
+                    const meta = messages[index]?.metadata
+                    if (
+                      meta &&
+                      CHECKPOINT_SOURCES.has(String(meta.source ?? "")) &&
+                      typeof meta.startedAt === "number" &&
+                      Math.abs(meta.startedAt - pending.startedAt) <= 10_000
+                    ) {
+                      messages.splice(index, 1)
+                    }
+                  }
                   const now = Date.now()
                   const dueAt = pending.startedAt + pending.bucket * checkpointMs
                   const queueMs = Math.max(0, now - dueAt)
