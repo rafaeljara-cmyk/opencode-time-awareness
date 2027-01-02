@@ -1035,7 +1035,7 @@ export default Plugin.define({
       } catch {
         return
       }
-      playSoundFile(turnEndSound.soundFile)
+      playSoundFile(turnEndSound.soundFile, turnEndSound.volume)
     }
 
     const controller = new AbortController()

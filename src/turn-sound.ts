@@ -9,12 +9,15 @@ export type TurnEndSoundConfig = {
   enabled: boolean
   soundFile: string
   quietHours: QuietHours | null
+  volume: number
 }
 
 const DEFAULT_QUIET_HOURS: QuietHours = {
   from: 22 * 60,
   to: 8 * 60,
 }
+
+const DEFAULT_VOLUME = 0.25
 
 export function parseClockTime(value: unknown): number | null {
   if (typeof value !== "string") return null
@@ -36,6 +39,13 @@ function parseQuietHours(value: unknown): QuietHours | null | undefined {
   return { from, to }
 }
 
+function parseVolume(value: unknown): number {
+  const number = typeof value === "number" ? value : Number.NaN
+  if (!Number.isFinite(number)) return DEFAULT_VOLUME
+  const normalized = number > 1 ? number / 100 : number
+  return Math.min(1, Math.max(0, normalized))
+}
+
 export function resolveTurnEndSoundConfig(
   options: Record<string, any>,
   defaultSoundFile: string,
@@ -50,7 +60,8 @@ export function resolveTurnEndSoundConfig(
       : defaultSoundFile
   const parsed = parseQuietHours(object.quietHours)
   const quietHours = parsed === undefined ? DEFAULT_QUIET_HOURS : parsed
-  return { enabled, soundFile, quietHours }
+  const volume = parseVolume(object.volume)
+  return { enabled, soundFile, quietHours, volume }
 }
 
 export function isQuietHours(
@@ -74,12 +85,16 @@ type SpawnLike = (
 
 export function playSoundFile(
   soundFile: string,
+  volume: number = DEFAULT_VOLUME,
   spawnImpl: SpawnLike = spawn,
 ): void {
+  if (!(volume > 0)) return
+  const level = Math.min(1, Math.max(0, volume))
+  const volumeArg = String(Number(level.toFixed(3)))
+  const percent = String(Math.round(level * 100))
   const players: Array<[string, string[]]> = [
-    ["paplay", [soundFile]],
-    ["pw-play", [soundFile]],
-    ["aplay", ["-q", soundFile]],
+    ["pw-play", ["--volume", volumeArg, soundFile]],
+    ["ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", percent, soundFile]],
   ]
   let index = 0
   const tryNext = () => {

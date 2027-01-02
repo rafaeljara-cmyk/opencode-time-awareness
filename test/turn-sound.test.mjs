@@ -23,6 +23,7 @@ test("turn-end sound is opt-in and configurable", () => {
     enabled: false,
     soundFile: DEFAULT_FILE,
     quietHours: { from: 22 * 60, to: 8 * 60 },
+    volume: 0.25,
   })
   assert.equal(resolveTurnEndSoundConfig({ turnEndSound: false }, DEFAULT_FILE).enabled, false)
   assert.equal(
@@ -36,6 +37,7 @@ test("turn-end sound is opt-in and configurable", () => {
           enabled: true,
           soundFile: "/custom/sound.wav",
           quietHours: { from: "23:30", to: "06:15" },
+          volume: 40,
         },
       },
       DEFAULT_FILE,
@@ -44,6 +46,7 @@ test("turn-end sound is opt-in and configurable", () => {
       enabled: true,
       soundFile: "/custom/sound.wav",
       quietHours: { from: 23 * 60 + 30, to: 6 * 60 + 15 },
+      volume: 0.4,
     },
   )
   assert.equal(
@@ -67,9 +70,9 @@ test("quiet hours wrap across midnight and respect their boundary", () => {
   assert.equal(isQuietHours(null, local(0, 41)), false)
 })
 
-test("sound playback falls back to the next player when a command fails", async () => {
+test("sound playback passes volume and falls back to the next player", async () => {
   const calls = []
-  const makeChild = (onFailure) => {
+  const makeChild = () => {
     const listeners = new Map()
     return {
       once(event, listener) {
@@ -79,18 +82,20 @@ test("sound playback falls back to the next player when a command fails", async 
       emit(event, ...args) {
         listeners.get(event)?.(...args)
       },
-      onFailure,
     }
   }
-  const spawnImpl = (command) => {
-    calls.push(command)
-    const child = makeChild(() => {})
-    if (command === "paplay") {
+  const spawnImpl = (command, args) => {
+    calls.push([command, args])
+    const child = makeChild()
+    if (command === "pw-play") {
       process.nextTick(() => child.emit("error", new Error("missing")))
     }
     return child
   }
-  playSoundFile("/tmp/sound.wav", spawnImpl)
+  playSoundFile("/tmp/sound.wav", 0.4, spawnImpl)
   await new Promise((resolve) => setImmediate(resolve))
-  assert.deepEqual(calls, ["paplay", "pw-play"])
+  assert.deepEqual(calls, [
+    ["pw-play", ["--volume", "0.4", "/tmp/sound.wav"]],
+    ["ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", "-volume", "40", "/tmp/sound.wav"]],
+  ])
 })
