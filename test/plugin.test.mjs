@@ -11,6 +11,7 @@ function makeCtx(options = {}) {
   const storage = new Map()
   const queue = []
   const syntheticCalls = []
+  const toastCalls = []
   let waiter = null
   let messageSeq = 0
   const ctx = {
@@ -29,6 +30,12 @@ function makeCtx(options = {}) {
       synthetic: async (payload) => {
         syntheticCalls.push(payload)
         return { id: `inbox-${++messageSeq}` }
+      },
+    },
+    tui: {
+      showToast: async (payload) => {
+        toastCalls.push(payload)
+        return {}
       },
     },
     storage: {
@@ -78,7 +85,7 @@ function makeCtx(options = {}) {
       queue.push(event)
     }
   }
-  return { ctx, hooks, pushEvent, syntheticCalls }
+  return { ctx, hooks, pushEvent, syntheticCalls, toastCalls }
 }
 
 function resetRuntime() {
@@ -431,7 +438,7 @@ test("stale checkpoint synthetic messages from an earlier turn are removed from 
 
 test("compaction suppresses idle auto-compact until a new user message", async () => {
   useFakeTimeouts()
-  const { ctx, pushEvent, syntheticCalls } = makeCtx({
+  const { ctx, pushEvent, syntheticCalls, toastCalls } = makeCtx({
     ecoCompacts: { enabled: true, idleMinutes: 4, minContextTokens: 100 },
   })
   const cleanup = await plugin.setup(ctx)
@@ -442,6 +449,11 @@ test("compaction suppresses idle auto-compact until a new user message", async (
     await waitFor(() => runtime.autoCompactTimers.has("s-compacted"))
     mock.timers.tick(4 * 60 * 1000)
     await waitFor(() => syntheticCalls.length === 1)
+    assert.equal(toastCalls.length, 1)
+    assert.equal(toastCalls[0].message, "Ecocompact Initiated")
+    assert.equal(toastCalls[0].variant, "info")
+    assert.match(syntheticCalls[0].text, /<event>eco-compact<\/event>/)
+    assert.match(syntheticCalls[0].text, /After compaction completes, give a concise status report and wait for the user/)
 
     pushEvent({ type: "session.compaction.ended", data: { sessionID: "s-compacted" } })
     await waitFor(() => runtime.autoCompactSuppressed.has("s-compacted"))

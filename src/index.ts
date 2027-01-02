@@ -316,13 +316,21 @@ export default Plugin.define({
           if (trackActive && active.has(sessionID)) return
           autoCompactHandoffPending.add(sessionID)
           try {
+            const tui = (ctx as any).tui
+            if (tui && typeof tui.showToast === "function") {
+              await tui.showToast({ message: "Ecocompact Initiated", variant: "info" })
+            }
+          } catch {
+            // Notification is best-effort.
+          }
+          try {
             await ctx.session.synthetic({
               sessionID,
               text:
                 "<event>eco-compact</event> The session has been idle for " +
                 `${Math.round(autoCompactIdleMs / 60000)} minutes and the prompt cache is about to expire. ` +
-                "The objective is to reduce uncached tokens on the next turn: prepare a concise handoff (goal, completed work, files changed, key decisions, validation status, open risks, next steps). " +
-                "Do not start new work. Then trigger compaction now. After compaction completes, give a concise status report and wait for the user.",
+                "The objective is to reduce uncached tokens on the next turn. Prepare or refresh handoff notes if necessary (goal, completed work, files changed, key decisions, validation status, open risks, next steps), then trigger compaction now. " +
+                "Do not start new work. After compaction completes, give a concise status report and wait for the user.",
               delivery: "steer",
               resume: true,
               metadata: {
